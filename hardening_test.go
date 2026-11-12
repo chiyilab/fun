@@ -35,7 +35,16 @@ func TestClientIP(t *testing.T) {
 		return fc
 	}
 	if got := clientIP(mk(map[string]string{"X-Forwarded-For": "1.1.1.1, 2.2.2.2"}, "")); got != "2.2.2.2" {
-		t.Fatalf("XFF last segment: got %q", got)
+		t.Fatalf("XFF rightmost: got %q", got)
+	}
+	if got := clientIP(mk(map[string]string{"X-Forwarded-For": "203.0.113.5, 10.0.1.2"}, "")); got != "203.0.113.5" {
+		t.Fatalf("XFF skip private proxy: got %q", got)
+	}
+	if got := clientIP(mk(map[string]string{"X-Forwarded-For": "1.1.1.1, 203.0.113.5, 172.18.0.1"}, "")); got != "203.0.113.5" {
+		t.Fatalf("XFF spoofed left ignored: got %q", got)
+	}
+	if got := clientIP(mk(map[string]string{"X-Forwarded-For": "10.0.1.5, 10.0.1.2"}, "")); got != "10.0.1.5" {
+		t.Fatalf("XFF all-private takes leftmost: got %q", got)
 	}
 	if got := clientIP(mk(map[string]string{"X-Real-IP": "3.3.3.3"}, "")); got != "3.3.3.3" {
 		t.Fatalf("X-Real-IP: got %q", got)
