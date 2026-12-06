@@ -4,7 +4,7 @@
 package demo
 
 import (
-	"github.com/cyi-cc/fun"
+	"github.com/chiyiyilab/fun"
 )
 
 // OrderStatus 订单状态枚举：uint8 底层 + Names/DisplayNames

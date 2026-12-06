@@ -1,4 +1,4 @@
-module github.com/cyi-cc/fun
+module github.com/chiyiyilab/fun
 
 go 1.26.1
 

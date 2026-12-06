@@ -1,4 +1,4 @@
-# fun 框架（github.com/cyi-cc/fun）使用文档
+# fun 框架（github.com/chiyiyilab/fun）使用文档
 
 > 适用版本：**v1.3.6**（当前最新发布）。基于 fasthttp 的单端点 RPC 框架，
 > 自带依赖注入、Guard 鉴权、NDJSON 流式响应、自定义路由与 TypeScript 客户端生成。
