@@ -36,3 +36,5 @@ Guard、自定义路由、流式响应、TS 客户端生成、fun-cli 工具链�
 ```bash
 go install github.com/chiyiyilab/fun-cli/cmd/fun@latest   # fun new / gen / run / docs
 ```
+
+QQ 交流群：**605067997**

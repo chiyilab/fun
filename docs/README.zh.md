@@ -217,3 +217,7 @@ go install github.com/chiyiyilab/fun-cli/cmd/fun@latest
 - 方法首字母小写 = 不注册；客户端报 method not found。
 - vite 代理需重写前缀：`/api/cell → /cell`；或服务端 `f.CORS` 加白名单放开浏览器直连。
 - 生成用 `BindService`（而非 `BindServiceForGen`）会把基础设施拉起来 —— 生成命令请用后者。
+
+## 12. 交流群
+
+QQ 群：**605067997**
