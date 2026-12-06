@@ -14,6 +14,7 @@ NDJSON 流式响应、自定义路由与 TypeScript 客户端生成。
 - **请求体上限控制**（v1.3.3+）：`SetBodyLimit` 支持大体积 multipart 上传
 - **CORS 跨域**（v1.3.5+）：`f.CORS(origins ...string)` 白名单按需放行，预检 204 直答，覆盖 `/cell` 与全部自定义路由
 - **TypeScript 客户端生成**：`BindServiceForGen` + `GenCode(fun.GenTs{})`，免基础设施即可生成，产物带 `result<T>` 归一化错误与拦截器
+- **fun-cli 配套工具**（[github.com/chiyiyilab/fun-cli](https://github.com/chiyiyilab/fun-cli)）：`fun new` 脚手架、`fun gen` 客户端生成、`fun run` 热更新、`fun docs` 在线 API 文档站
 
 ## 快速开始
 
@@ -30,4 +31,8 @@ func main() {
 ## 文档
 
 完整使用文档见 [docs/README.zh.md](docs/README.zh.md)：DTO 规则、线协议与 Result、
-Guard、自定义路由、流式响应、TS 客户端生成与常见坑。
+Guard、自定义路由、流式响应、TS 客户端生成、fun-cli 工具链与常见坑。
+
+```bash
+go install github.com/chiyiyilab/fun-cli/cmd/fun@latest   # fun new / gen / run / docs
+```

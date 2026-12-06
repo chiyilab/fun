@@ -1,7 +1,9 @@
 # fun 框架（github.com/chiyiyilab/fun）使用文档
 
-> 适用版本：**v1.3.6**（当前最新发布）。基于 fasthttp 的单端点 RPC 框架，
+> 适用版本：**v1.4.4**（当前最新发布）。基于 fasthttp 的单端点 RPC 框架，
 > 自带依赖注入、Guard 鉴权、NDJSON 流式响应、自定义路由与 TypeScript 客户端生成。
+> Go module 路径 `github.com/chiyiyilab/fun`（v1.4.4 起；旧路径
+> `github.com/cyi-cc/fun` 仍可拉取 ≤v1.4.3）。
 
 ## 版本沿革
 
@@ -15,6 +17,11 @@
 | v1.3.4 | 错误通道 API、正确性修复与服务端加固 |
 | v1.3.5 | 新增 `CORS`：来源白名单按需放行，预检 204 直答，覆盖 `/cell` 与全部自定义路由 |
 | v1.3.6 | 流式长连接可靠性：服务端 25s 空行心跳；TS 客户端原生重连（dto 工厂刷新游标 + 指数退避）与空闲看门狗（`retry` / `idleTimeoutMs`，默认关闭） |
+| v1.3.7 | 流式 `OnClose` 可在方法 return `*Stream[T]` 之前同步注册，消除注入循环等待死锁 |
+| v1.4.0/v1.4.1 | `Stream` 泛型化：`Stream[T]` 消息类型由类型实参声明 |
+| v1.4.2 | 修复生成器：流方法 dto 参数名重复注解产生非法 TS（`dto: dto:T`） |
+| v1.4.3 | `Ctx.Ip` 解析 X-Forwarded-For 时从右向左跳过私网段，取真实客户端 IP |
+| v1.4.4 | Go module 迁移至 `github.com/chiyiyilab/fun` |
 
 ## 1. 启动与服务注册
 
@@ -57,7 +64,8 @@ export type result<T> = {
   `4` 外部请求失败或调用方取消；`5` 明确的外部超时失败。
 - 业务错误：`return nil, fun.Error(4001, "登录失败")` —— code/msg 原样透传。
 - 成功空 slice 序列化为 `[]`；`data` 为 nil 时整个字段省略。
-- `Ctx.State`（map[string]string）请求往返透传；`Ctx.Ip` 已解析客户端 IP。
+- `Ctx.State`（map[string]string）请求往返透传；`Ctx.Ip` 已解析客户端 IP
+  （v1.4.3+ 解析 X-Forwarded-For 时从右向左跳过私网/回环段）。
 
 ## 4. Guard（v1.3.2 无变化，推荐用法见 vividai）
 
@@ -124,7 +132,9 @@ return st, nil
 ```
 
 `Content-Type: application/x-ndjson`，每行一个 JSON；合法零消息流正常结束；
-业务出错在建流前返回普通 Result；`OnClose` 注册清理回调。
+业务出错在建流前返回普通 Result；`OnClose` 注册清理回调——v1.3.7+ 可在
+`return st, nil` 之前同步调用 `st.OnClose(cb)`，但回调内不得等待 `Inject`
+（框架在方法返回后才注入，等待会死锁）。
 
 ## 8. TS 客户端生成与请求上下文（v1.3.2 核心）
 
@@ -171,13 +181,35 @@ c.addResponseInterceptor((svc, m, result, context) => {
 旧三参签名仍兼容。所有失败（网络、HTTP、HTML、非法 JSON、取消、拦截器异常）
 统一归一为 Result 并**必经响应拦截器**，不存在绕过拦截器的错误路径。
 
-## 9. 依赖注入（box.go）
+## 9. fun-cli：脚手架 / 生成 / 热更新 / 文档站
+
+配套 CLI 独立成仓 [github.com/chiyiyilab/fun-cli](https://github.com/chiyiyilab/fun-cli)
+（module `github.com/chiyiyilab/fun-cli`，纯标准库，`go install` 即用）：
+
+```bash
+go install github.com/chiyiyilab/fun-cli/cmd/fun@latest
+```
+
+| 命令 | 作用 |
+|---|---|
+| `fun new <名\|模块路径>` | 脚手架：生成 go.mod（依赖 fun v1.4.4）+ hello world 服务 + README，`go mod tidy` 后即可 `go run .`；`-local ../fun` 生成 replace 指向本地源码 |
+| `fun gen [ts\|go]` | 客户端生成：AST 扫描 `BindService`/`BindServiceForGen` 调用，在对应包目录临时生成 `go test` 辅助文件采集元数据后即删——不需要数据库/Redis 在跑；`-o` 指定输出目录，`-from meta.json` 直接消费元数据（CI 友好） |
+| `fun run` | 热更新：`.go`/`go.mod`/`go.sum` 变更自动重编译重启，编译失败保留旧进程 |
+| `fun docs` | API 文档站：服务/方法树、DTO 参数表单、State 键值注入、一键发送在线调测，NDJSON 流式逐行展示；源码变更自动重采元数据 + 重启后端 + 页面刷新；`-upstream` 指定后端、`-no-run` 复用已运行后端 |
+
+- `gen`/`run`/`docs` 产物与框架内置 `GenCode` 完全一致（同一份模板）；
+  采集辅助测试里的 fun 导入路径按项目 go.mod 自适应——新项目
+  `github.com/chiyiyilab/fun`、旧项目 `github.com/cyi-cc/fun` 均可。
+- `fun docs` 的方法说明与字段备注可在页面编辑，自动保存到
+  `fun-docs-edits.json`（`-edits` 改路径）；默认监听 `127.0.0.1:7788`。
+
+## 10. 依赖注入（box.go）
 
 - `fun.Wired[T]()`：按 `*T` 建单例；先注入 `fun:"auto"` 字段（缺则递归创建），
   再调 `New()`（无参；连接类资源在此初始化，失败可 log.Fatalf）。
 - 启动顺序：先 `Wired` 基础配置/平台单例，再 `BindService`。
 
-## 10. 常见坑
+## 11. 常见坑
 
 - DTO 用普通 `int`/float/map → 注册期 panic；用 int64/字符串/指针。
 - 非指针字段漏传 → 运行期 "must be a pointer or have a corresponding field"。
