@@ -2,7 +2,9 @@ package fun
 
 import (
 	"bytes"
-	"encoding/json"
+	json "encoding/json/v2"
+	"encoding/json/jsontext"
+	"io"
 	"net"
 	"reflect"
 
@@ -41,12 +43,7 @@ func (c *Ctx) send(result Result[any]) {
 		c.sendError(err)
 		return
 	}
-	raw, err := lowerKeysFromJSON(data)
-	if err != nil {
-		_, _ = c.write(data)
-		return
-	}
-	out, err := json.Marshal(raw)
+	out, err := lowerKeysFromJSON(data)
 	if err != nil {
 		_, _ = c.write(data)
 		return
@@ -54,34 +51,61 @@ func (c *Ctx) send(result Result[any]) {
 	_, _ = c.write(out)
 }
 
-// lowerKeysFromJSON 解析 JSON 后递归把所有对象键转为首字母小写。
-// 数字以 json.Number 原文保留，不落入 float64——否则响应侧 int64
-// 超过 2^53 会丢精度（9007199254740993 → ...992）
-func lowerKeysFromJSON(data []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var raw any
-	if err := dec.Decode(&raw); err != nil {
-		return nil, err
-	}
-	return lowerKeys(raw), nil
-}
+// lowerKeysFromJSON 流式把 JSON 对象成员名首字母转小写：
+// token 级透传不经过 any 中转，数字字面量原样保留——
+// int64 超过 2^53 不丢精度（9007199254740993 不会变 ...992）。
+// 代价是成员顺序保持原样（v1 的 map 中转会排序键）。
+func lowerKeysFromJSON(data []byte) ([]byte, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	var buf bytes.Buffer
+	// AllowDuplicateNames：成员名小写化后可能撞名（Name/name），透传而非报错
+	enc := jsontext.NewEncoder(&buf, jsontext.AllowDuplicateNames(true))
 
-func lowerKeys(obj any) any {
-	switch v := obj.(type) {
-	case map[string]any:
-		m := make(map[string]any, len(v))
-		for k, val := range v {
-			m[firstLetterToLower(k)] = lowerKeys(val)
-		}
-		return m
-	case []any:
-		for i := range v {
-			v[i] = lowerKeys(v[i])
-		}
-		return v
+	type frame struct {
+		obj        bool // 对象帧需跟踪成员名位置
+		expectName bool // 对象帧内：true 表示下一个 token 应是成员名
 	}
-	return obj
+	var stack []frame
+
+	for {
+		tok, err := dec.ReadToken()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch tok.Kind() {
+		case jsontext.KindEndObject, jsontext.KindEndArray:
+			// 结束 token 完成父级中的一个值：对象父级回到期望成员名
+			if n := len(stack); n > 0 {
+				stack = stack[:n-1]
+				if n > 1 && stack[n-2].obj {
+					stack[n-2].expectName = true
+				}
+			}
+		case jsontext.KindBeginObject:
+			stack = append(stack, frame{obj: true, expectName: true})
+		case jsontext.KindBeginArray:
+			stack = append(stack, frame{})
+		default:
+			if n := len(stack); n > 0 && stack[n-1].obj {
+				if stack[n-1].expectName && tok.Kind() == jsontext.KindString {
+					// 成员名：解码后首字母小写，重建为合法字符串 token
+					tok = jsontext.String(firstLetterToLower(tok.String()))
+					stack[n-1].expectName = false
+				} else {
+					// 对象内标量值完成一个成员
+					stack[n-1].expectName = true
+				}
+			}
+		}
+		if err := enc.WriteToken(tok); err != nil {
+			return nil, err
+		}
+	}
+	// Encoder 按流式约定在顶层值后补换行，单文档场景去掉
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 // sendError 写回错误响应

@@ -1,8 +1,8 @@
 package fun
 
 import (
-	"bytes"
-	"encoding/json"
+	json "encoding/json/v2"
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -352,12 +352,12 @@ func sendLogWorker(level uint8, message []any) {
 			}
 			switch temp.(type) {
 			case map[string]any, []any:
-				var out bytes.Buffer
-				err := json.Indent(&out, []byte(trimmedStr), "", "\t")
+				v := jsontext.Value([]byte(trimmedStr))
+				err := v.Indent(jsontext.WithIndent("\t"))
 				if err != nil {
 					return
 				}
-				msgStr = fmt.Sprintf("\n%s", out.String())
+				msgStr = fmt.Sprintf("\n%s", string(v))
 			default:
 				msgStr = fmt.Sprintf("%v", m)
 			}

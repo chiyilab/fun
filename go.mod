@@ -1,6 +1,6 @@
 module github.com/chiyiyilab/fun
 
-go 1.26.1
+go 1.27
 
 require github.com/valyala/fasthttp v1.73.0
 

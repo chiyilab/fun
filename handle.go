@@ -2,7 +2,8 @@ package fun
 
 import (
 	"bufio"
-	"encoding/json"
+	json "encoding/json/v2"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"reflect"
@@ -13,6 +14,10 @@ import (
 
 	"github.com/valyala/fasthttp"
 )
+
+// unmarshalCaseInsensitive v2 默认大小写敏感匹配；
+// fun 线协议沿用 v1 习惯：JSON camelCase 键匹配 Go PascalCase 字段
+var unmarshalCaseInsensitive = json.MatchCaseInsensitiveNames(true)
 
 // handle 处理 HTTP 请求：先匹配自定义路由（BindRoute 精确/通配），未命中走 /cell RPC
 func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
@@ -48,8 +53,8 @@ func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
 	body := ctx.postBody()
 	// Data 以原始字节保存：校验用解码后的 map，业务 DTO 解码用原始字节，
 	// 大整数不经过 float64 往返，避免 int64 精度丢失
-	var requestInfo RequestInfo[json.RawMessage]
-	if err := json.Unmarshal(body, &requestInfo); err != nil {
+	var requestInfo RequestInfo[jsontext.Value]
+	if err := json.Unmarshal(body, &requestInfo, unmarshalCaseInsensitive); err != nil {
 		ctx.send(internalError("invalid request body", err))
 		return
 	}
@@ -66,7 +71,7 @@ func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
 	ctx.ServiceName = requestInfo.ServiceName
 	if requestInfo.Data != nil {
 		var dataMap map[string]any
-		if err := json.Unmarshal(*requestInfo.Data, &dataMap); err != nil {
+		if err := json.Unmarshal(*requestInfo.Data, &dataMap, unmarshalCaseInsensitive); err != nil {
 			ctx.send(internalError("invalid request data", err))
 			return
 		}
@@ -107,11 +112,8 @@ func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
 				if err != nil {
 					return false
 				}
-				raw, err := lowerKeysFromJSON(data)
-				if err == nil {
-					if data, err = json.Marshal(raw); err != nil {
-						return false
-					}
+				if out, err := lowerKeysFromJSON(data); err == nil {
+					data = out
 				}
 				if _, err := fmt.Fprintf(w, "%s\n", data); err != nil {
 					return false
@@ -197,7 +199,7 @@ func (f *Fun) invoke(c *Ctx, streamCh *chan any, streamDone *chan struct{}) (*Re
 		// 优先按原始字节精确解码（不经 float64）；直接构造 Ctx 调 invoke（无 rawData）时回退 map 往返
 		var decodeErr error
 		if len(c.rawData) > 0 {
-			decodeErr = json.Unmarshal(c.rawData, dto.Addr().Interface())
+			decodeErr = json.Unmarshal(c.rawData, dto.Addr().Interface(), unmarshalCaseInsensitive)
 		} else {
 			decodeErr = convert(*c.Data, dto.Addr().Interface())
 		}
@@ -284,5 +286,5 @@ func convert(from any, to any) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, to)
+	return json.Unmarshal(data, to, unmarshalCaseInsensitive)
 }
