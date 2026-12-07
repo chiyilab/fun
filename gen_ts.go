@@ -7,6 +7,7 @@ import (
 
 type GenTs struct {
 	template templateTs
+	run      *genRun
 }
 
 func (ctx GenTs) typeToTemplateType(t reflect.Type) string {
@@ -19,16 +20,20 @@ func (ctx GenTs) typeToTemplateType(t reflect.Type) string {
 	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		if t.Kind() == reflect.Uint8 && (t.Implements(displayEnumType) || t.Implements(enumType)) {
-			text = t.Name() + text
+			text = firstLetterToLower(t.Name()) + text
 		} else {
 			text = "number" + text
 		}
 	case reflect.Bool:
 		text = "boolean" + text
 	case reflect.String, reflect.Struct:
-		text = t.Name() + text
+		text = firstLetterToLower(t.Name()) + text
 	default:
-		text = ctx.typeToTemplateType(t.Elem()) + "[]" + text
+		element := ctx.typeToTemplateType(t.Elem())
+		if t.Elem().Kind() == reflect.Ptr {
+			element = "(" + element + ")"
+		}
+		text = element + "[]" + text
 	}
 	return text
 }
@@ -120,30 +125,14 @@ func (ctx GenTs) genService(svc *genSvc, serviceContext *genServiceType) {
 	}
 	serviceContext.GenImport = deduplicateServiceImports(nestedImports)
 
-	genCode(
-		ctx.template.genServiceTemplate(),
-		firstLetterToLower(svc.name),
-		serviceContext,
-		ctx.getName(),
-	)
+	ctx.run.write(ctx.template.genServiceTemplate(), firstLetterToLower(svc.name), serviceContext)
 }
 
 // genReturnTypes 递归生成返回类型涉及的 struct/enum 导入
 func (ctx GenTs) genReturnTypes(returnType reflect.Type, nestedImports []*genImportType) []*genImportType {
-	if returnType.Kind() == reflect.Ptr {
-		returnType = returnType.Elem()
-	}
+	returnType = genLeafType(returnType)
 	if returnType.Kind() == reflect.Struct {
 		nestedImports = append(nestedImports, ctx.genStruct(returnType))
-	}
-	if returnType.Kind() == reflect.Slice {
-		fieldType := returnType.Elem()
-		if fieldType.Kind() == reflect.Ptr {
-			fieldType = fieldType.Elem()
-		}
-		if fieldType.Kind() == reflect.Struct {
-			nestedImports = append(nestedImports, ctx.genStruct(fieldType))
-		}
 	}
 	if returnType.Kind() == reflect.Uint8 && (returnType.Implements(displayEnumType) || returnType.Implements(enumType)) {
 		nestedImports = append(nestedImports, ctx.getEnum(returnType))
@@ -152,6 +141,7 @@ func (ctx GenTs) genReturnTypes(returnType reflect.Type, nestedImports []*genImp
 }
 
 func (ctx GenTs) genDefaultService() {
+	ctx.run = newGenRun(ctx.getName())
 	f := GetFun()
 	genContext := genType{GenServiceList: []*genServiceType{}}
 
@@ -163,11 +153,14 @@ func (ctx GenTs) genDefaultService() {
 		genContext.GenServiceList = append(genContext.GenServiceList, serviceContext)
 		ctx.genService(svc, serviceContext)
 	}
-	genCode(ctx.template.genClientTemplate(), "client", nil, ctx.getName())
-	genCode(ctx.template.genDefaultServiceTemplate(), "fun", genContext, ctx.getName())
+	ctx.run.write(ctx.template.genClientTemplate(), "client", nil)
+	ctx.run.write(ctx.template.genDefaultServiceTemplate(), "fun", genContext)
 }
 
 func (ctx GenTs) genStruct(t reflect.Type) *genImportType {
+	if known := ctx.run.types[t]; known != nil {
+		return known
+	}
 	var structTemplate genClassType
 	if !strings.Contains(t.String(), "[]") && strings.Contains(t.String(), "[") {
 		structTemplate = genClassType{
@@ -178,6 +171,8 @@ func (ctx GenTs) genStruct(t reflect.Type) *genImportType {
 			Name: firstLetterToLower(t.Name()),
 		}
 	}
+	imp := &genImportType{Name: structTemplate.Name}
+	ctx.run.types[t] = imp
 	var nestedImports []*genImportType
 
 	for i := 0; i < t.NumField(); i++ {
@@ -186,7 +181,6 @@ func (ctx GenTs) genStruct(t reflect.Type) *genImportType {
 		jsType := ctx.typeToTemplateType(fieldType)
 		name := field.Name
 		if fieldType.Kind() == reflect.Ptr {
-			fieldType = fieldType.Elem()
 			name += "?"
 		}
 		if !strings.Contains(jsType, "[]") && strings.Contains(jsType, "[") {
@@ -201,33 +195,20 @@ func (ctx GenTs) genStruct(t reflect.Type) *genImportType {
 			})
 		}
 
-		if fieldType.Kind() == reflect.Struct {
-			nestedImports = append(nestedImports, ctx.genStruct(fieldType))
-		}
-		if fieldType.Kind() == reflect.Slice && fieldType.Elem().Kind() == reflect.Struct {
-			nestedImports = append(nestedImports, ctx.genStruct(fieldType.Elem()))
-		}
-		if fieldType.Kind() == reflect.Uint8 && (fieldType.Implements(displayEnumType) || fieldType.Implements(enumType)) {
-			nestedImports = append(nestedImports, ctx.getEnum(fieldType))
+		if genLeafType(fieldType) != t {
+			nestedImports = ctx.genReturnTypes(fieldType, nestedImports)
 		}
 	}
 
 	structTemplate.GenImport = deduplicateServiceImports(nestedImports)
-
-	genCode(
-		ctx.template.genStructTemplate(),
-		structTemplate.Name,
-		structTemplate,
-		ctx.getName(),
-	)
-
-	if !strings.Contains(t.String(), "[]") && strings.Contains(t.String(), "[") {
-		return &genImportType{Name: structTemplate.Name}
-	}
-	return &genImportType{Name: firstLetterToLower(t.Name())}
+	ctx.run.write(ctx.template.genStructTemplate(), structTemplate.Name, structTemplate)
+	return imp
 }
 
 func (ctx GenTs) getEnum(t reflect.Type) *genImportType {
+	if known := ctx.run.types[t]; known != nil {
+		return known
+	}
 	var enumTemplate genEnumType
 	statusValue := reflect.New(t).Elem()
 	if t.Implements(displayEnumType) {
@@ -240,13 +221,10 @@ func (ctx GenTs) getEnum(t reflect.Type) *genImportType {
 	}
 	enumTemplate.Name = firstLetterToLower(t.Name())
 
-	genCode(
-		ctx.template.genEnumTemplate(),
-		firstLetterToLower(t.Name()),
-		enumTemplate,
-		ctx.getName(),
-	)
-	return &genImportType{Name: firstLetterToLower(t.Name())}
+	ctx.run.write(ctx.template.genEnumTemplate(), enumTemplate.Name, enumTemplate)
+	imp := &genImportType{Name: enumTemplate.Name}
+	ctx.run.types[t] = imp
+	return imp
 }
 
 func (ctx GenTs) getName() string {

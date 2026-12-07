@@ -6,6 +6,7 @@ package fun
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -181,15 +182,34 @@ func TestStartedGuardAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := uint16(ln.Addr().(*net.TCPAddr).Port)
-	_ = ln.Close()
-
-	go f.Start(port)
-	time.Sleep(300 * time.Millisecond)
-	if err := f.Shutdown(context.Background()); err != nil {
+	t.Cleanup(func() { _ = ln.Close() })
+	starting := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- f.startOn(ln.Addr().String(), func(_, _ string) (net.Listener, error) {
+			close(starting)
+			return ln, nil
+		})
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-starting:
+	case <-ctx.Done():
+		t.Fatal("server did not start")
+	}
+	if err := f.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
-	if err := f.Shutdown(context.Background()); err != nil {
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("server did not exit")
+	}
+	if err := f.Shutdown(ctx); err != nil {
 		t.Fatalf("second shutdown should be no-op: %v", err)
 	}
 
@@ -210,6 +230,96 @@ func TestStartedGuardAndShutdown(t *testing.T) {
 	}
 	if m := catch(func() { f.SetTimeouts(time.Second, 0, time.Second) }); m == "" {
 		t.Fatal("SetTimeouts after Start must panic")
+	}
+}
+
+// startupWaitContext 在 Shutdown 进入等待就绪的 select 时发信号。
+type startupWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c startupWaitContext) Done() <-chan struct{} {
+	select {
+	case <-c.waiting:
+	default:
+		close(c.waiting)
+	}
+	return c.Context.Done()
+}
+
+func TestShutdownDuringStartup(t *testing.T) {
+	for _, cancelEarly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", cancelEarly), func(t *testing.T) {
+			f := newFun()
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			bound := make(chan struct{})
+			allowServe := make(chan struct{}, 1)
+			defer close(allowServe)
+			serveDone := make(chan error, 1)
+			go func() {
+				serveDone <- f.startOn(ln.Addr().String(), func(_, _ string) (net.Listener, error) {
+					close(bound)
+					<-allowServe
+					return ln, nil
+				})
+			}()
+
+			deadline, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			select {
+			case <-bound:
+			case <-deadline.Done():
+				t.Fatal("listener did not reach startup gate")
+			}
+			ctx, cancel := context.WithCancel(deadline)
+			defer cancel()
+			waiting := make(chan struct{})
+			shutdownDone := make(chan error, 1)
+			go func() { shutdownDone <- f.Shutdown(startupWaitContext{ctx, waiting}) }()
+			select {
+			case <-waiting:
+			case err := <-shutdownDone:
+				t.Fatalf("Shutdown returned before the listener was registered: %v", err)
+			case <-deadline.Done():
+				t.Fatal("Shutdown did not enter startup wait")
+			}
+			if cancelEarly {
+				cancel()
+				select {
+				case err := <-shutdownDone:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("Shutdown = %v, want context.Canceled", err)
+					}
+				case <-deadline.Done():
+					t.Fatal("Shutdown did not observe cancellation")
+				}
+			}
+			allowServe <- struct{}{}
+			if cancelEarly {
+				shutdownDone <- f.Shutdown(deadline)
+			}
+			select {
+			case err := <-shutdownDone:
+				if err != nil {
+					t.Fatalf("Shutdown: %v", err)
+				}
+			case <-deadline.Done():
+				t.Fatal("Shutdown did not complete")
+			}
+			select {
+			case err := <-serveDone:
+				if err != nil {
+					t.Fatalf("Serve: %v", err)
+				}
+			case <-deadline.Done():
+				t.Fatal("listener still serving after successful shutdown")
+			}
+		})
 	}
 }
 

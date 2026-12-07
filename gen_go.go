@@ -7,6 +7,7 @@ import (
 
 type GenGo struct {
 	template templateGo
+	run      *genRun
 }
 
 func (ctx GenGo) typeToTemplateType(t reflect.Type) string {
@@ -104,25 +105,14 @@ func (ctx GenGo) genService(svc *genSvc, serviceContext *genServiceType) {
 			IsStream:        gm.isStream,
 		})
 	}
-	genCode(ctx.template.genServiceTemplate(), camelToSnake(svc.name), serviceContext, ctx.getName())
+	ctx.run.write(ctx.template.genServiceTemplate(), camelToSnake(svc.name), serviceContext)
 }
 
 // genReturnTypes 递归生成返回类型涉及的 struct/enum 定义
 func (ctx GenGo) genReturnTypes(returnType reflect.Type) {
-	if returnType.Kind() == reflect.Ptr {
-		returnType = returnType.Elem()
-	}
+	returnType = genLeafType(returnType)
 	if returnType.Kind() == reflect.Struct {
 		ctx.genStruct(returnType)
-	}
-	if returnType.Kind() == reflect.Slice {
-		fieldType := returnType.Elem()
-		if fieldType.Kind() == reflect.Ptr {
-			fieldType = fieldType.Elem()
-		}
-		if fieldType.Kind() == reflect.Struct {
-			ctx.genStruct(fieldType)
-		}
 	}
 	if returnType.Kind() == reflect.Uint8 && (returnType.Implements(displayEnumType) || returnType.Implements(enumType)) {
 		ctx.getEnum(returnType)
@@ -130,6 +120,7 @@ func (ctx GenGo) genReturnTypes(returnType reflect.Type) {
 }
 
 func (ctx GenGo) genDefaultService() {
+	ctx.run = newGenRun(ctx.getName())
 	f := GetFun()
 	genContext := genType{GenServiceList: []*genServiceType{}}
 
@@ -141,10 +132,15 @@ func (ctx GenGo) genDefaultService() {
 		genContext.GenServiceList = append(genContext.GenServiceList, serviceContext)
 		ctx.genService(svc, serviceContext)
 	}
-	genCode(ctx.template.genDefaultServiceTemplate(), "fun", genContext, ctx.getName())
+	ctx.run.write(ctx.template.genDefaultServiceTemplate(), "fun", genContext)
 }
 
 func (ctx GenGo) genStruct(t reflect.Type) *genImportType {
+	if known := ctx.run.types[t]; known != nil {
+		return known
+	}
+	imp := &genImportType{}
+	ctx.run.types[t] = imp
 	var structTemplate genClassType
 	if !strings.Contains(t.String(), "[]") && strings.Contains(t.String(), "[") {
 		structTemplate = genClassType{
@@ -176,32 +172,19 @@ func (ctx GenGo) genStruct(t reflect.Type) *genImportType {
 			})
 		}
 
-		// 指针字段解引用后再检查嵌套类型，与 TS 生成器一致：
-		// 否则 *Enum/*Struct 字段的定义文件会被漏生成（Kind 是 Ptr，三个分支全跳过）
-		if fieldType.Kind() == reflect.Ptr {
-			fieldType = fieldType.Elem()
-		}
-		if fieldType.Kind() == reflect.Struct {
-			ctx.genStruct(fieldType)
-		}
-		if fieldType.Kind() == reflect.Slice && fieldType.Elem().Kind() == reflect.Struct {
-			ctx.genStruct(fieldType.Elem())
-		}
-		if fieldType.Kind() == reflect.Uint8 && (fieldType.Implements(displayEnumType) || fieldType.Implements(enumType)) {
-			ctx.getEnum(fieldType)
-		}
+		ctx.genReturnTypes(fieldType)
 	}
 
-	genCode(
-		ctx.template.genStructTemplate(),
-		camelToSnake(structTemplate.Name),
-		structTemplate,
-		ctx.getName(),
-	)
-	return &genImportType{}
+	ctx.run.write(ctx.template.genStructTemplate(), camelToSnake(structTemplate.Name), structTemplate)
+	return imp
 }
 
 func (ctx GenGo) getEnum(t reflect.Type) *genImportType {
+	if known := ctx.run.types[t]; known != nil {
+		return known
+	}
+	imp := &genImportType{}
+	ctx.run.types[t] = imp
 	var enumTemplate genEnumType
 	statusValue := reflect.New(t).Elem()
 	if t.Implements(displayEnumType) {
@@ -214,13 +197,8 @@ func (ctx GenGo) getEnum(t reflect.Type) *genImportType {
 	}
 	enumTemplate.Name = t.Name()
 
-	genCode(
-		ctx.template.genEnumTemplate(),
-		camelToSnake(t.Name()),
-		enumTemplate,
-		ctx.getName(),
-	)
-	return &genImportType{}
+	ctx.run.write(ctx.template.genEnumTemplate(), camelToSnake(t.Name()), enumTemplate)
+	return imp
 }
 
 func (ctx GenGo) getName() string {

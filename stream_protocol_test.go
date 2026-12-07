@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/valyala/fasthttp"
 )
 
 type ProtocolStreamSvc struct{}
+
+func (*ProtocolStreamSvc) Ping() (string, error) { return "ok", nil }
 
 func (*ProtocolStreamSvc) Empty() (*Stream[any], error) {
 	stream := &Stream[any]{}
@@ -26,6 +29,76 @@ func (*ProtocolStreamSvc) Before() (*Stream[any], error) {
 
 func (*ProtocolStreamSvc) Business() (*Stream[any], error) {
 	return nil, Error(4201, "business before stream")
+}
+
+type failedStreamValue struct{}
+
+func (failedStreamValue) MarshalJSON() ([]byte, error) { return nil, errors.New("encode failed") }
+
+type StreamCleanupSvc struct{}
+
+var streamCleanupObserved chan *Stream[any]
+
+func newCleanupStream() *Stream[any] {
+	st := &Stream[any]{}
+	observed := streamCleanupObserved
+	st.OnClose(func() {
+		observed <- st
+		panic("test OnClose panic") // must not mask the writer or setup error
+	})
+	return st
+}
+
+func (*StreamCleanupSvc) EncodeFailure() (*Stream[any], error) {
+	st := newCleanupStream()
+	go func() { _ = st.Send(failedStreamValue{}) }() // do not call Close
+	return st, nil
+}
+
+func (*StreamCleanupSvc) SetupFailure() (*Stream[any], error) {
+	return newCleanupStream(), Error(4201, "setup failed")
+}
+
+func TestServerStreamCleanupOnFailure(t *testing.T) {
+	f := newFun()
+	if err := f.BindService(&StreamCleanupSvc{}); err != nil {
+		t.Fatal(err)
+	}
+	observed := make(chan *Stream[any], 1)
+	streamCleanupObserved = observed
+	url := serveFun(t, f)
+	client := &http.Client{Timeout: 3 * time.Second}
+	for _, method := range []string{"EncodeFailure", "SetupFailure"} {
+		t.Run(method, func(t *testing.T) {
+			resp, err := client.Post(url+"/cell", "application/json",
+				strings.NewReader(`{"serviceName":"StreamCleanupSvc","methodName":"`+method+`"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if method == "SetupFailure" && !strings.Contains(string(body), `"code":4201`) {
+				t.Fatalf("original setup error was lost: %s", body)
+			}
+			select {
+			case st := <-observed:
+				if err := st.Send("after close"); err == nil {
+					t.Fatal("Send succeeded after cleanup")
+				}
+				st.Close()
+				select {
+				case <-observed:
+					t.Fatal("callback ran twice")
+				default:
+				}
+			case <-time.After(time.Second):
+				t.Fatal("OnClose did not run")
+			}
+		})
+	}
 }
 
 func serveFun(t *testing.T, f *Fun) string {

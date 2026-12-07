@@ -3,6 +3,7 @@ package fun
 import (
 	"context"
 	"fmt"
+	"net"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -13,12 +14,12 @@ import (
 
 type Fun struct {
 	methods        map[string]methodInfo
-	routes         map[string]boundRoute      // 自定义路由："GET /path" → 绑定的处理器与 Guard（精确匹配）
-	wildcardRoutes map[string][]wildcardRoute // 通配路由，按 HTTP 方法
-	boxes          *sync.Map                  // 依赖容器：reflect.Type → boxEntry（单例或粘性错误）
-	guards         []*any                     // 全局 Guard
-	serviceGuards  map[string][]*any          // 服务级 Guard，按服务名
-	bodyLimit      int                        // 请求体上限（字节）；0 = fasthttp 默认 4MB
+	routes         map[string]boundRoute     // 自定义路由："GET /path" → 绑定的处理器与 Guard（精确匹配）
+	wildcardRoutes map[string]*wildcardTable // 通配路由，按 HTTP 方法
+	boxes          *sync.Map                 // 依赖容器：reflect.Type → boxEntry（单例或粘性错误）
+	guards         []*any                    // 全局 Guard
+	serviceGuards  map[string][]*any         // 服务级 Guard，按服务名
+	bodyLimit      int                       // 请求体上限（字节）；0 = fasthttp 默认 4MB
 
 	readTimeout    time.Duration // 读超时，默认 60s（slowloris 防线）
 	writeTimeout   time.Duration // 写超时，默认 0 不限制（避免掐断长流式响应）
@@ -27,7 +28,7 @@ type Fun struct {
 
 	corsOrigins map[string]struct{} // CORS 来源白名单（小写比较）；nil/空表示未开启
 
-	server  atomic.Pointer[fasthttp.Server]
+	server  atomic.Pointer[serverRun]
 	started atomic.Bool
 
 	mu sync.Mutex // 注册与依赖装配互斥：保护 methods/routes/boxes 的写入
@@ -80,16 +81,18 @@ var (
 // methodInfo 已注册方法的元信息
 type methodInfo struct {
 	serviceType reflect.Type // 服务值类型（非指针），每请求新建实例
-	methodIndex int          // 方法在实例上的反射索引
-	dtoType     reflect.Type // DTO 参数类型，无参数时为 nil
-	isStream    bool         // 返回签名带 *Stream[T]，响应走 NDJSON 流式
+	function    reflect.Value
+	fields      []serviceField
+	dtoType     reflect.Type
+	dtoPlan     *dtoCheck
+	isStream    bool
 }
 
 func newFun() *Fun {
 	return &Fun{
 		methods:        map[string]methodInfo{},
 		routes:         map[string]boundRoute{},
-		wildcardRoutes: map[string][]wildcardRoute{},
+		wildcardRoutes: map[string]*wildcardTable{},
 		boxes:          &sync.Map{},
 		serviceGuards:  map[string][]*any{},
 		readTimeout:    60 * time.Second,
@@ -169,8 +172,9 @@ func serviceType(service any) (reflect.Type, string) {
 }
 
 func (f *Fun) bindServiceMethods(t reflect.Type, name string) {
+	fields := serviceFields(t.Elem())
+	plans := make(map[reflect.Type]*dtoCheck)
 	for m := range t.Methods() {
-		m := m
 		// Ctx 命名持有 *fasthttp.RequestCtx（非嵌入），服务方法集只含业务方法，无需过滤提升方法
 		mt := m.Type
 
@@ -179,12 +183,14 @@ func (f *Fun) bindServiceMethods(t reflect.Type, name string) {
 			panic(fmt.Sprintf("fun: method %s has more than one parameter", m.Name))
 		}
 		var dtoType reflect.Type
+		var dtoPlan *dtoCheck
 		if mt.NumIn() == 2 {
 			dtoType = mt.In(1)
 			if dtoType.Kind() != reflect.Struct {
 				panic(fmt.Sprintf("fun: method %s parameter must be a struct", m.Name))
 			}
 			checkType(dtoType)
+			dtoPlan = buildDTOCheck(dtoType, plans)
 		}
 
 		// 返回值只支持三种签名：error / (T, error) / (*Stream[T], error)
@@ -220,7 +226,9 @@ func (f *Fun) bindServiceMethods(t reflect.Type, name string) {
 		// 注册到 "ServiceName.MethodName"
 		f.methods[name+"."+m.Name] = methodInfo{
 			serviceType: t.Elem(),
-			methodIndex: m.Index,
+			function:    m.Func,
+			fields:      fields,
+			dtoPlan:     dtoPlan,
 			dtoType:     dtoType,
 			isStream:    isStream,
 		}
@@ -272,28 +280,69 @@ func (f *Fun) Start(port uint16) {
 	f.StartOn(fmt.Sprintf(":%d", port))
 }
 
+type serverRun struct {
+	server *fasthttp.Server
+	ready  chan struct{}
+}
+
+type startupListener struct {
+	net.Listener
+	ready func()
+}
+
+func (l *startupListener) Accept() (net.Conn, error) {
+	l.ready()
+	return l.Listener.Accept()
+}
+
 // StartOn 在指定地址（":8080"、"127.0.0.1:9000" 等）启动服务，语义同 Start
 func (f *Fun) StartOn(addr string) {
+	if err := f.startOn(addr, net.Listen); err != nil {
+		panic(err.Error())
+	}
+}
+
+func (f *Fun) startOn(addr string, listen func(string, string) (net.Listener, error)) error {
 	f.mu.Lock()
 	if f.started.Swap(true) {
 		f.mu.Unlock()
 		panic("fun: Start already called")
 	}
-	srv := f.newServer()
-	f.server.Store(srv)
+	run := &serverRun{server: f.newServer(), ready: make(chan struct{})}
+	f.server.Store(run)
 	f.mu.Unlock()
-	if err := srv.ListenAndServe(addr); err != nil {
-		panic(err.Error())
+
+	// 第一次 Accept 时 fasthttp 已登记 listener 并计入 accept 循环。
+	// 若监听失败，也要唤醒 Shutdown：此时没有 listener 需要停机。
+	ready := sync.OnceFunc(func() { close(run.ready) })
+	defer ready()
+	ln, err := listen("tcp4", addr)
+	if err != nil {
+		return err
 	}
+	defer ln.Close()
+	return run.server.Serve(&startupListener{Listener: ln, ready: ready})
 }
 
 // Shutdown 优雅停机：停止接受新连接，等待在途请求（含流式响应）完成或 ctx 超时。
-// 未启动或已停机时为空操作
+// 若仍在启动，等待监听就绪；ctx 提前结束时返回其错误，调用方可重试。
+// 未启动或已停机时为空操作。
 func (f *Fun) Shutdown(ctx context.Context) error {
-	if s := f.server.Load(); s != nil {
-		return s.ShutdownWithContext(ctx)
+	run := f.server.Load()
+	if run == nil {
+		return nil
 	}
-	return nil
+	select {
+	case <-run.ready:
+	case <-ctx.Done():
+		// 如果此时已就绪，沿用 fasthttp 先关闭 listener 再检查 ctx 的语义。
+		select {
+		case <-run.ready:
+		default:
+			return ctx.Err()
+		}
+	}
+	return run.server.ShutdownWithContext(ctx)
 }
 
 func (f *Fun) newServer() *fasthttp.Server {

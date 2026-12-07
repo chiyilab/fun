@@ -1,7 +1,7 @@
 # fun 框架（github.com/chiyiyilab/fun）使用文档
 
-> 适用版本：**v1.4.4**（当前最新发布）。基于 fasthttp 的单端点 RPC 框架，
-> 自带依赖注入、Guard 鉴权、NDJSON 流式响应、自定义路由与 TypeScript 客户端生成。
+> 适用版本：**v1.6.0**，要求 Go 1.27 或更高版本。基于 fasthttp 的单端点 RPC 框架，
+> 自带依赖注入、Guard 鉴权、NDJSON 流式响应、自定义路由与 Go / TypeScript 客户端生成。
 > Go module 路径 `github.com/chiyiyilab/fun`（v1.4.4 起；旧路径
 > `github.com/cyi-cc/fun` 仍可拉取 ≤v1.4.3）。
 
@@ -22,6 +22,8 @@
 | v1.4.2 | 修复生成器：流方法 dto 参数名重复注解产生非法 TS（`dto: dto:T`） |
 | v1.4.3 | `Ctx.Ip` 解析 X-Forwarded-For 时从右向左跳过私网段，取真实客户端 IP |
 | v1.4.4 | Go module 迁移至 `github.com/chiyiyilab/fun` |
+| v1.5.0 | 升级至 Go 1.27，服务端迁移到 `encoding/json/v2` |
+| v1.6.0 | 优化 RPC 派发、DTO 校验、JSON/NDJSON 编码、通配路由与代码生成；修复 JSON 响应、启停、流式清理和指针切片生成；新增 `StreamWithContext` 与 `ConfigLoggerWithFileReuse` |
 
 ## 1. 启动与服务注册
 
@@ -132,9 +134,27 @@ return st, nil
 ```
 
 `Content-Type: application/x-ndjson`，每行一个 JSON；合法零消息流正常结束；
-业务出错在建流前返回普通 Result；`OnClose` 注册清理回调——v1.3.7+ 可在
-`return st, nil` 之前同步调用 `st.OnClose(cb)`，但回调内不得等待 `Inject`
-（框架在方法返回后才注入，等待会死锁）。
+业务出错在建流前返回普通 Result。可在 `return st, nil` 前同步调用 `st.OnClose(cb)` 注册清理回调。
+业务主动 `Close` 会在关闭消息通道后同步执行回调；框架检测到写入失败或取消建流时会异步执行回调，
+不阻塞响应结束。客户端断连可能要等到下一次写入或心跳才被服务端检测到。
+
+生成的 Go 客户端保留原流式方法；如果可能提前停止消费，使用 `api.StreamWithContext`：
+
+```go
+ctx, cancel := context.WithCancel(parentCtx)
+defer cancel()
+messages, terminal, err := api.StreamWithContext[string](ctx, client, "ChatSvc", "Watch")
+if err != nil {
+    return err // 建流失败
+}
+for msg := range messages {
+    if shouldStop(msg) {
+        cancel() // 提前退出时停止读取并释放响应体
+        return nil
+    }
+}
+return <-terminal // 正常 EOF 返回 nil；否则是取消、读错误或非法 NDJSON 行
+```
 
 ## 8. TS 客户端生成与请求上下文（v1.3.2 核心）
 
@@ -218,6 +238,14 @@ go install github.com/chiyiyilab/fun-cli/cmd/fun@latest
 - vite 代理需重写前缀：`/api/cell → /cell`；或服务端 `f.CORS` 加白名单放开浏览器直连。
 - 生成用 `BindService`（而非 `BindServiceForGen`）会把基础设施拉起来 —— 生成命令请用后者。
 
-## 12. 交流群
+## 12. 文件日志性能
+
+日志目录只由当前进程写入、且没有外部轮转器时，可使用
+`fun.ConfigLoggerWithFileReuse(fun.Logger{Mode: fun.FileMode, Level: fun.InfoLevel, LogFilePath: "./log"})`。
+它复用当前文件句柄，遇到切日、达到大小上限或重新配置时才更换文件。
+共享目录或使用外部轮转时，继续用 `fun.ConfigLogger`（逐条打开文件）；多进程之间没有全局轮转锁。
+两种模式均保留队列满时同步写出的行为，不因队列满而主动丢弃日志。
+
+## 13. 交流群
 
 QQ 群：**605067997**

@@ -13,7 +13,7 @@ const (
 
 type Result[T any] struct {
 	Code   *uint16 `json:"code,omitempty"`
-	Data   *T      `json:"data,omitempty"`
+	Data   *T      `json:"data,omitzero"` // 只省略 nil 指针，保留 [] 和空字符串。
 	Msg    *string `json:"msg,omitempty"`
 	Status uint8   `json:"status"`
 }

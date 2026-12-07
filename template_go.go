@@ -8,8 +8,11 @@ func (ctx templateGo) genDefaultServiceTemplate() string {
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"fmt"
+	"mime"
 	"net/http"
 	"strings"
 )
@@ -78,10 +81,17 @@ func (c *Client) SetState(state map[string]string) {
 	c.state = state
 }
 
+var matchCaseInsensitive = json.MatchCaseInsensitiveNames(true)
+
+// 保持请求 DTO 中 nil 切片和 map 的既有线格式。
+func marshalPayload(payload map[string]any) ([]byte, error) {
+	return json.Marshal(payload, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
+}
+
 // Request 发起普通调用
 func Request[T any](c *Client, serviceName string, methodName string, dto ...any) Result[T] {
 	payload := newPayload(serviceName, methodName, dto, c.state)
-	b, err := json.Marshal(payload)
+	b, err := marshalPayload(payload)
 	if err != nil {
 		return Result[T]{Status: 2, Msg: ptr(err.Error())}
 	}
@@ -105,7 +115,7 @@ func Request[T any](c *Client, serviceName string, methodName string, dto ...any
 	}
 	defer resp.Body.Close()
 	var out Result[T]
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.UnmarshalDecode(jsontext.NewDecoder(resp.Body), &out, matchCaseInsensitive); err != nil {
 		return Result[T]{Status: 2, Msg: ptr(err.Error())}
 	}
 	var anyData *any
@@ -122,10 +132,71 @@ func Request[T any](c *Client, serviceName string, methodName string, dto ...any
 	return out
 }
 
-// Stream 发起流式调用，通过 NDJSON 行逐个推送消息（Streamable HTTP）
+// Stream 发起流式调用。调用方必须持续消费直到通道关闭；需要提前退出时使用 StreamWithContext。
 func Stream[T any](c *Client, serviceName string, methodName string, dto ...any) (<-chan T, error) {
+	ch, _, err := streamWithContext[T](context.Background(), c, serviceName, methodName, false, dto...)
+	return ch, err
+}
+
+// StreamWithContext 发起可取消的流式调用。提前停止消费时请取消 ctx。
+// 建流失败时直接返回 error；建流后至多向错误通道发送一个错误，正常 EOF 不发送错误。
+func StreamWithContext[T any](ctx context.Context, c *Client, serviceName string, methodName string, dto ...any) (<-chan T, <-chan error, error) {
+	return streamWithContext[T](ctx, c, serviceName, methodName, true, dto...)
+}
+
+func streamWithContext[T any](ctx context.Context, c *Client, serviceName string, methodName string, reportErrors bool, dto ...any) (<-chan T, <-chan error, error) {
+	resp, err := c.openStream(ctx, serviceName, methodName, dto)
+	if err != nil {
+		return nil, nil, err
+	}
+	ch := make(chan T)
+	var errs chan error
+	if reportErrors {
+		errs = make(chan error, 1)
+	}
+	go func() {
+		err := readStream(ctx, resp, ch, reportErrors)
+		resp.Body.Close()
+		close(ch)
+		if errs != nil {
+			if err != nil {
+				errs <- err
+			}
+			close(errs)
+		}
+	}()
+	return ch, errs, nil
+}
+
+func readStream[T any](ctx context.Context, resp *http.Response, ch chan<- T, reportErrors bool) error {
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var msg T
+		if err := json.Unmarshal(line, &msg, matchCaseInsensitive); err != nil {
+			if reportErrors {
+				return fmt.Errorf("api: decode NDJSON message: %w", err)
+			}
+			continue
+		}
+		select {
+		case ch <- msg:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return scanner.Err()
+}
+
+func (c *Client) openStream(ctx context.Context, serviceName string, methodName string, dto []any) (*http.Response, error) {
 	payload := newPayload(serviceName, methodName, dto, c.state)
-	b, err := json.Marshal(payload)
+	b, err := marshalPayload(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +209,7 @@ func Stream[T any](c *Client, serviceName string, methodName string, dto ...any)
 			return nil, err
 		}
 	}
-	req, err := http.NewRequest(http.MethodPost, c.url+"/cell", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/cell", bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +222,24 @@ func Stream[T any](c *Client, serviceName string, methodName string, dto ...any)
 		resp.Body.Close()
 		return nil, fmt.Errorf("api: unexpected status %d", resp.StatusCode)
 	}
+	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if mediaErr != nil || mediaType != "application/x-ndjson" {
+		defer resp.Body.Close()
+		// 建流失败沿用普通 Result；旧服务端可能用 text/plain 写出 JSON。
+		var result Result[any]
+		if err := json.UnmarshalRead(resp.Body, &result, matchCaseInsensitive); err != nil {
+			return nil, fmt.Errorf("api: expected NDJSON stream or Result error: %w", err)
+		}
+		if result.Status == 0 {
+			return nil, fmt.Errorf("api: expected NDJSON stream or Result with nonzero status")
+		}
+		for _, i := range c.responseInterceptors {
+			if err := i(serviceName, methodName, result); err != nil {
+				return nil, err
+			}
+		}
+		return nil, result
+	}
 	anyResult := Result[any]{Status: 0}
 	for _, i := range c.responseInterceptors {
 		if err := i(serviceName, methodName, anyResult); err != nil {
@@ -158,24 +247,7 @@ func Stream[T any](c *Client, serviceName string, methodName string, dto ...any)
 			return nil, err
 		}
 	}
-	ch := make(chan T)
-	go func() {
-		defer resp.Body.Close()
-		defer close(ch)
-		scanner := bufio.NewScanner(resp.Body)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			var msg T
-			if err := json.Unmarshal([]byte(line), &msg); err != nil {
-				continue
-			}
-			ch <- msg
-		}
-	}()
-	return ch, nil
+	return resp, nil
 }
 
 func newPayload(serviceName string, methodName string, dto []any, state map[string]string) map[string]any {

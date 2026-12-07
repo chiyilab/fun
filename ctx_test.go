@@ -1,6 +1,52 @@
 package fun
 
-import "testing"
+import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"testing"
+
+	"github.com/valyala/fasthttp"
+)
+
+func TestSendSuccessData(t *testing.T) {
+	cases := []struct {
+		name string
+		data any
+		want string // 空字符串表示字段应省略；JSON 空字符串的字面量是 `""`。
+	}{
+		{"no data", nil, ""},
+		{"empty slice", []string{}, `[]`},
+		{"nil slice", []string(nil), `[]`},
+		{"nil slice pointer", (*[]string)(nil), `null`},
+		{"pointer to empty slice", &[]string{}, `[]`},
+		{"pointer to nonempty slice", &[]string{"foo"}, `["foo"]`},
+		{"empty string", "", `""`},
+		{"slice with nil entries", []*GenPointerFieldItem{nil, nil}, `[null,null]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := Ctx{RequestCtx: &fasthttp.RequestCtx{}}
+			ctx.send(success(c.data))
+			body := ctx.RequestCtx.Response.Body()
+			var result map[string]jsontext.Value
+			if err := json.Unmarshal(body, &result); err != nil {
+				t.Fatalf("invalid response %q: %v", body, err)
+			}
+			if got, present := result["data"]; present != (c.want != "") || string(got) != c.want {
+				t.Fatalf("response %s: data = %q (present: %t), want %q", body, got, present, c.want)
+			}
+		})
+	}
+}
+
+func TestSendResultWithoutData(t *testing.T) {
+	ctx := Ctx{RequestCtx: &fasthttp.RequestCtx{}}
+	ctx.sendError(Error(4201, "业务失败\n请重试"))
+	want := `{"code":4201,"msg":"业务失败\n请重试","status":2}`
+	if got := string(ctx.RequestCtx.Response.Body()); got != want {
+		t.Fatalf("response = %s, want %s", got, want)
+	}
+}
 
 func TestLowerKeysFromJSON(t *testing.T) {
 	cases := []struct {

@@ -1,8 +1,8 @@
 package fun
 
 import (
-	json "encoding/json/v2"
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,13 +59,7 @@ func init() {
 
 func logWriterWorker() {
 	for text := range logChan {
-		logMutex.Lock()
-		if currentLogger().Mode == FileMode {
-			fileLogger(text)
-		} else {
-			fmt.Println(text)
-		}
-		logMutex.Unlock()
+		writeLog(text)
 	}
 }
 
@@ -73,207 +67,211 @@ func deleteLogWorker() {
 	cleanupExpiredLogs()
 	ticker := time.NewTicker(24 * time.Hour)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			if currentLogger().Mode == FileMode {
-				cleanupExpiredLogs()
-			}
-		}
+	for range ticker.C {
+		cleanupExpiredLogs()
 	}
 }
 
-// currentLogger 读取当前日志配置快照，避免与 ConfigLogger 的数据竞争
 func currentLogger() Logger {
 	loggerMu.RLock()
 	defer loggerMu.RUnlock()
 	return logger
 }
 
-func getLogFilePath() string {
-	if logger.LogFilePath == "" {
+const logDateLayout = "2006-01-02"
+
+func logDir(cfg Logger) string {
+	if cfg.LogFilePath == "" {
 		return "./log"
 	}
-	return logger.LogFilePath
+	return cfg.LogFilePath
+}
+
+// fileLogSink 只由持有 logMutex 的写入者访问。
+type fileLogSink struct {
+	file *os.File
+	day  int
+	size int64
+}
+
+var fileSink fileLogSink
+var reuseLogFile bool // 受 logMutex 保护
+
+func (s *fileLogSink) reset() {
+	if s.file != nil {
+		_ = s.file.Close()
+	}
+	*s = fileLogSink{}
+}
+
+func writeLog(text string) {
+	logMutex.Lock()
+	defer logMutex.Unlock()
+	cfg := currentLogger()
+	if cfg.Mode == FileMode {
+		fileSink.write(cfg, reuseLogFile, time.Now(), text)
+	} else {
+		fmt.Println(text)
+	}
 }
 
 func cleanupExpiredLogs() {
+	logMutex.Lock()
+	defer logMutex.Unlock()
 	cfg := currentLogger()
-	if cfg.ExpireLogsDays <= 0 {
+	if cfg.Mode != FileMode || cfg.ExpireLogsDays == 0 {
 		return
 	}
-	_, err := os.Stat(getLogFilePath())
-	if os.IsNotExist(err) {
-		return
-	}
+	dir := logDir(cfg)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	entries, err := os.ReadDir(getLogFilePath())
-	if err != nil {
-		return
-	}
-	expireDuration := time.Duration(logger.ExpireLogsDays) * 24 * time.Hour
-	currentTimeMillis := time.Now().UnixMilli()
-	expireThreshold := currentTimeMillis - expireDuration.Milliseconds()
-
+	threshold := time.Now().Add(-time.Duration(cfg.ExpireLogsDays) * 24 * time.Hour)
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			fileNameInfo := getFileNameInfo(entry.Name())
-			if fileNameInfo.LoggerTime == 0 {
-				continue
+		if info, ok := managedLog(entry); ok && info.date.Before(threshold) {
+			path := filepath.Join(dir, info.name)
+			if fileSink.file != nil && fileSink.file.Name() == path {
+				fileSink.reset()
 			}
-			if fileNameInfo.LoggerTime < expireThreshold {
-				fullPath := filepath.Join(getLogFilePath(), entry.Name())
-				err := os.Remove(fullPath)
-				if err != nil && !os.IsNotExist(err) {
-					return
-				}
-			}
+			_ = os.Remove(path)
 		}
 	}
 }
 
-// getFileNameInfo 解析日志文件名 "日期.log.序号"。
-// 解析失败仅视为非托管文件并跳过——绝不删除：日志目录里用户放入的
-// 任何无关文件（配置、说明）不属于框架管辖范围
-func getFileNameInfo(name string) fileName {
-	fileNameParts := strings.Split(name, ".log.")
-	if len(fileNameParts) != 2 {
-		return fileName{}
+type logFileInfo struct {
+	name  string
+	date  time.Time
+	index int
+}
+
+// 仅识别本框架管理的普通日志文件，不操作目录、链接或未知文件。
+func managedLog(entry os.DirEntry) (logFileInfo, bool) {
+	if !entry.Type().IsRegular() {
+		return logFileInfo{}, false
 	}
-	dateLayout := "2006-01-02"
-	dateString := fileNameParts[0]
-	fileDate, err := time.Parse(dateLayout, dateString)
+	date, suffix, ok := strings.Cut(entry.Name(), ".log.")
+	if !ok {
+		return logFileInfo{}, false
+	}
+	t, err := time.ParseInLocation(logDateLayout, date, time.Local)
 	if err != nil {
-		return fileName{}
+		return logFileInfo{}, false
 	}
-	indexString := fileNameParts[1]
-	indexString = strings.TrimSuffix(indexString, ".log")
-	fileIndex, err := strconv.ParseInt(indexString, 10, 32)
-	if err != nil {
-		return fileName{}
+	index, err := strconv.Atoi(suffix)
+	if err != nil || index <= 0 || index == int(^uint(0)>>1) || strconv.Itoa(index) != suffix {
+		return logFileInfo{}, false
 	}
-	return fileName{
-		index:      int32(fileIndex),
-		LoggerTime: fileDate.UnixMilli(),
-	}
+	return logFileInfo{entry.Name(), t, index}, true
 }
 
-type fileName struct {
-	LoggerTime int64
-	index      int32
-}
-
-func deleteLog(name string) {
-	fullPath := filepath.Join(getLogFilePath(), name)
-	err := os.Remove(fullPath)
-	if err != nil && !os.IsNotExist(err) {
-		return
+func (s *fileLogSink) write(cfg Logger, reuse bool, now time.Time, text string) {
+	lineSize := int64(len(text)) + 1
+	limit := int64(cfg.MaxSizeFile) << 20
+	day := now.Year()*1000 + now.YearDay()
+	fits := func(size int64) bool { return limit == 0 || size == 0 || size+lineSize <= limit }
+	if s.file != nil && (s.day != day || !fits(s.size)) {
+		s.reset()
 	}
-}
-
-func fileLogger(text string) {
-	_, err := os.Stat(getLogFilePath())
-	if os.IsNotExist(err) {
-		err = os.MkdirAll(getLogFilePath(), os.ModePerm)
+	var trim []logFileInfo
+	if s.file == nil {
+		dir := logDir(cfg)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return
+		}
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return
 		}
-	}
-	currentDate := getCurrentData()
-	logFileName := currentDate + ".log"
-	logFilePath := filepath.Join(getLogFilePath(), logFileName)
-	logFilePath, err = getNextLogFile(getLogFilePath(), currentDate, text)
-	if err != nil {
-		return
-	}
-	file, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		return
-	}
-	defer func(file *os.File) {
-		_ = file.Close()
-	}(file)
-	_, _ = file.WriteString(text + "\n")
-}
-
-func removeOldestLogFile(entries []os.DirEntry) {
-	cfg := currentLogger()
-	if cfg.MaxNumberFiles == 0 {
-		return
-	}
-	if uint64(len(entries)) < cfg.MaxNumberFiles {
-		return
-	}
-	var newEntries []fileName
-	for _, v := range entries {
-		fileNameInfo := getFileNameInfo(v.Name())
-		if fileNameInfo.LoggerTime != 0 {
-			newEntries = append(newEntries, fileNameInfo)
-		}
-	}
-	if uint64(len(newEntries)) < cfg.MaxNumberFiles {
-		return
-	}
-	delNum := uint64(len(newEntries)) - cfg.MaxNumberFiles + 1
-	sort.Slice(newEntries, func(i, j int) bool {
-		if newEntries[i].LoggerTime != newEntries[j].LoggerTime {
-			return newEntries[i].LoggerTime < newEntries[j].LoggerTime
-		}
-		return newEntries[i].index < newEntries[j].index
-	})
-	for i := 0; i < int(delNum); i++ {
-		fileName := newEntries[i]
-		t := time.Unix(0, fileName.LoggerTime*int64(time.Millisecond))
-		fileNamePath := filepath.Join(getLogFilePath(), t.Format("2006-01-02")+".log."+strconv.Itoa(int(fileName.index)))
-		deleteLog(fileNamePath)
-	}
-}
-
-// getNextLogFile 获取下一个应该写入的日志文件
-func getNextLogFile(dirPath, dateStr string, text string) (string, error) {
-	entries, err := os.ReadDir(dirPath)
-	if err != nil {
-		return filepath.Join(dirPath, dateStr+".log.1"), err
-	}
-	var maxIndex int32 = 0
-	var existingFiles []string
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasPrefix(entry.Name(), dateStr+".log") {
-			existingFiles = append(existingFiles, entry.Name())
-		}
-	}
-	if len(existingFiles) == 0 {
-		removeOldestLogFile(entries)
-		return filepath.Join(dirPath, dateStr+".log.1"), nil
-	}
-	for _, fileName := range existingFiles {
-		fileNameInfo := getFileNameInfo(fileName)
-		if fileNameInfo.LoggerTime != 0 && fileNameInfo.index > maxIndex {
-			maxIndex = fileNameInfo.index
-		}
-	}
-	if maxIndex == 0 {
-		removeOldestLogFile(entries)
-		return filepath.Join(dirPath, dateStr+".log.1"), nil
-	}
-	if currentLogger().MaxSizeFile > 0 && maxIndex > 0 {
-		currentFile := filepath.Join(dirPath, fmt.Sprintf("%s.log.%d", dateStr, maxIndex))
-		if fileInfo, err := os.Stat(currentFile); err == nil {
-			maxSizeBytes := int64(logger.MaxSizeFile) * 1024 * 1024
-			if fileInfo.Size()+int64(len(text)) > maxSizeBytes {
-				removeOldestLogFile(entries)
-				return filepath.Join(dirPath, fmt.Sprintf("%s.log.%d", dateStr, maxIndex+1)), nil
+		date := now.Format(logDateLayout)
+		prefix := date + ".log."
+		var latest logFileInfo
+		for _, entry := range entries {
+			if cfg.MaxNumberFiles == 0 && !strings.HasPrefix(entry.Name(), prefix) {
+				continue
 			}
-		} else {
-			return "", err
+			info, ok := managedLog(entry)
+			if !ok {
+				continue
+			}
+			if cfg.MaxNumberFiles != 0 {
+				trim = append(trim, info)
+			}
+			if strings.HasPrefix(info.name, prefix) && info.index > latest.index {
+				latest = info
+			}
 		}
+		index := latest.index
+		var size int64
+		if index != 0 && limit != 0 {
+			if stat, err := os.Stat(filepath.Join(dir, latest.name)); err == nil {
+				size = stat.Size()
+			} else if !os.IsNotExist(err) {
+				return
+			} else {
+				index = 0
+			}
+		}
+		newFile := index == 0 || !fits(size)
+		if newFile {
+			index++
+			size = 0
+		} else {
+			trim = nil
+		}
+		file, err := os.OpenFile(filepath.Join(dir, prefix+strconv.Itoa(index)), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			return
+		}
+		s.file, s.day, s.size = file, day, size
 	}
-	return filepath.Join(dirPath, fmt.Sprintf("%s.log.%d", dateStr, maxIndex)), nil
+	path := s.file.Name()
+	n, err := s.file.WriteString(text + "\n")
+	s.size += int64(n)
+	if !reuse || err != nil || int64(n) != lineSize {
+		s.reset()
+	}
+	if err == nil && int64(n) == lineSize && uint64(len(trim)) >= cfg.MaxNumberFiles && len(trim) != 0 {
+		trimLogs(filepath.Dir(path), path, trim, len(trim)-int(cfg.MaxNumberFiles)+1)
+	}
 }
 
+func trimLogs(dir, current string, files []logFileInfo, count int) {
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].date.Equal(files[j].date) {
+			return files[i].date.Before(files[j].date)
+		}
+		return files[i].index < files[j].index
+	})
+	for _, info := range files {
+		path := filepath.Join(dir, info.name)
+		if path == current {
+			continue
+		}
+		if err := os.Remove(path); err == nil || os.IsNotExist(err) {
+			count--
+			if count == 0 {
+				return
+			}
+		}
+	}
+}
+
+// ConfigLogger 配置日志，兼容外部文件轮转，每条日志重新打开文件。
 func ConfigLogger(log Logger) {
+	configLogger(log, false)
+}
+
+// ConfigLoggerWithFileReuse 复用当前日志文件句柄。目录必须独占，不能使用外部轮转。
+func ConfigLoggerWithFileReuse(log Logger) {
+	configLogger(log, true)
+}
+
+func configLogger(log Logger, reuse bool) {
+	logMutex.Lock()
+	defer logMutex.Unlock()
+	fileSink.reset()
+	reuseLogFile = reuse
 	loggerMu.Lock()
 	logger = log
 	loggerMu.Unlock()
@@ -281,10 +279,6 @@ func ConfigLogger(log Logger) {
 
 func getCurrentTime() string {
 	return time.Now().Format("2006-01-02 15:04:05")
-}
-
-func getCurrentData() string {
-	return time.Now().Format("2006-01-02")
 }
 
 func getMethodNameLogger() string {
@@ -367,14 +361,8 @@ func sendLogWorker(level uint8, message []any) {
 		select {
 		case logChan <- text:
 		default:
-			// 通道满时同步写出兜底：日志绝不阻塞（也绝不丢弃）请求处理 goroutine
-			logMutex.Lock()
-			if cfg.Mode == FileMode {
-				fileLogger(text)
-			} else {
-				fmt.Println(text)
-			}
-			logMutex.Unlock()
+			// 通道满时同步写出，不因队满丢弃；可能等待写入锁和 I/O。
+			writeLog(text)
 		}
 	}
 }

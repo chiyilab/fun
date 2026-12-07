@@ -165,18 +165,30 @@ func boxWired(service any, f *Fun) error {
 	return nil
 }
 
-// serviceWired 每请求把 Ctx 与 Box 依赖注入到新创建的服务实例（只读容器，无锁）
-func (f *Fun) serviceWired(serviceInstance reflect.Value, ctx *Ctx) {
-	for i := 0; i < serviceInstance.NumField(); i++ {
-		field := serviceInstance.Field(i)
-		if !field.CanSet() {
-			continue
+type serviceField struct {
+	index int
+	typ   reflect.Type
+}
+
+func serviceFields(t reflect.Type) []serviceField {
+	var fields []serviceField
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		if field.IsExported() {
+			fields = append(fields, serviceField{index: i, typ: field.Type})
 		}
-		if field.Type() == ctxType {
-			field.Set(reflect.ValueOf(*ctx))
-		} else if dependency, ok := f.boxes.Load(field.Type()); ok {
+	}
+	return fields
+}
+
+// serviceWired 注入 Ctx 与当前容器中的 Box，不缓存实例或未命中。
+func (f *Fun) serviceWired(instance reflect.Value, fields []serviceField, ctx *Ctx) {
+	for _, field := range fields {
+		if field.typ == ctxType {
+			instance.Field(field.index).Set(reflect.ValueOf(*ctx))
+		} else if dependency, ok := f.boxes.Load(field.typ); ok {
 			if e := dependency.(boxEntry); e.err == nil {
-				field.Set(e.val)
+				instance.Field(field.index).Set(e.val)
 			}
 		}
 	}

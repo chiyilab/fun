@@ -29,7 +29,7 @@ type genSvc struct {
 // genMethod 生成器视图下的方法
 type genMethod struct {
 	name     string
-	sig      reflect.Type // 方法签名类型（不含接收者），Out(0) 为返回类型
+	sig      reflect.Type // 方法签名类型，Out(0) 为第一个返回值类型
 	dtoType  reflect.Type
 	isStream bool
 }
@@ -40,7 +40,7 @@ func (f *Fun) serviceGroups() []*genSvc {
 	for key, m := range f.methods {
 		parts := strings.SplitN(key, ".", 2)
 		svc, name := parts[0], parts[1]
-		sig := reflect.New(m.serviceType).Method(m.methodIndex).Type()
+		sig := m.function.Type()
 		groups[svc] = append(groups[svc], &genMethod{
 			name:     name,
 			sig:      sig,
@@ -136,30 +136,45 @@ func getGenericTypeName(typeName string) string {
 	return typeName[0:start]
 }
 
-func genCode(templateContent string, outputFileName string, templateData any, languageName string) {
-	tmpl, err := template.New(languageName).Parse(templateContent)
-	if err != nil {
-		panic(err.Error())
-	}
-	var buf bytes.Buffer
-	err = tmpl.Execute(&buf, templateData)
-	if err != nil {
-		panic(err.Error())
-	}
-	code := buf.Bytes()
-	fullPath := filepath.Join(getDirectory(), languageName)
+// genRun 只在单次、单语言生成内复用状态，不影响下次生成的目录和注册表。
+type genRun struct {
+	dir, language string
+	types         map[reflect.Type]*genImportType
+	templates     map[string]*template.Template
+	buf           bytes.Buffer
+}
 
-	_, err = os.Stat(fullPath)
-	if os.IsNotExist(err) {
-		err = os.MkdirAll(fullPath, os.ModePerm)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
-	err = os.WriteFile(filepath.Join(fullPath, outputFileName+"."+languageName), code, 0644)
-	if err != nil {
+func newGenRun(language string) *genRun {
+	dir := filepath.Join(getDirectory(), language)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		panic(err.Error())
 	}
+	return &genRun{
+		dir: dir, language: language,
+		types: make(map[reflect.Type]*genImportType), templates: make(map[string]*template.Template),
+	}
+}
+
+func (r *genRun) write(templateContent string, name string, data any) {
+	tmpl := r.templates[templateContent]
+	if tmpl == nil {
+		tmpl = template.Must(template.New(r.language).Parse(templateContent))
+		r.templates[templateContent] = tmpl
+	}
+	r.buf.Reset()
+	if err := tmpl.Execute(&r.buf, data); err != nil {
+		panic(err.Error())
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, name+"."+r.language), r.buf.Bytes(), 0644); err != nil {
+		panic(err.Error())
+	}
+}
+
+func genLeafType(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Ptr || t.Kind() == reflect.Slice {
+		t = t.Elem()
+	}
+	return t
 }
 
 // GenCode 执行代码生成：清空输出目录后按顺序运行每个生成器
@@ -182,8 +197,9 @@ func getDirectory() string {
 	return directory
 }
 
+var camelToSnakePattern = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+
 func camelToSnake(s string) string {
-	re := regexp.MustCompile(`([a-z0-9])([A-Z])`)
-	snake := re.ReplaceAllString(s, `${1}_${2}`)
+	snake := camelToSnakePattern.ReplaceAllString(s, `${1}_${2}`)
 	return strings.ToLower(snake)
 }

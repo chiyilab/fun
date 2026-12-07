@@ -1,6 +1,7 @@
 package fun
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +32,70 @@ func TestStreamOnCloseBeforeInjectDoesNotBlock(t *testing.T) {
 	st.Close()
 	if got := called.Load(); got != 1 {
 		t.Fatalf("callback called %d times, want 1", got)
+	}
+}
+
+func TestStreamCloseUnblocksBeforeCallbackReturns(t *testing.T) {
+	st := &Stream[string]{}
+	ch := make(chan any)
+	st.Inject(ch, make(chan struct{}))
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(release)
+	st.OnClose(func() {
+		st.Close() // the callback may reenter Close
+		close(entered)
+		<-release
+	})
+	go func() { defer close(finished); st.Close() }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("callback did not start")
+	}
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("expected closed stream")
+		}
+	default:
+		t.Fatal("callback blocked the stream from closing")
+	}
+	select {
+	case <-finished:
+		t.Fatal("explicit Close returned before its callback")
+	default:
+	}
+}
+
+func TestStreamCancelAndCloseRunCallbackOnce(t *testing.T) {
+	st := &Stream[string]{}
+	done := make(chan struct{})
+	st.Inject(make(chan any), done)
+	var called atomic.Int32
+	callback := make(chan struct{})
+	st.OnClose(func() { called.Add(1); close(callback) })
+	sent := make(chan error, 1)
+	go func() { sent <- st.Send("nobody is reading") }()
+	finished := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(st.Close)
+	wg.Go(func() { finishStream(done, st.closeStream) })
+	go func() { wg.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("concurrent close and cancellation blocked")
+	}
+	if err := <-sent; err == nil {
+		t.Fatal("Send unexpectedly succeeded after cancellation")
+	}
+	select {
+	case <-callback:
+	case <-time.After(time.Second):
+		t.Fatal("callback did not run")
+	}
+	if got := called.Load(); got != 1 {
+		t.Fatalf("callback ran %d times, want 1", got)
 	}
 }
 

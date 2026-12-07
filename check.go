@@ -20,9 +20,25 @@ func isPrivate(value string) bool {
 // int/uint/string/bool/struct/slice/enum；不支持匿名结构体、私有类型、空结构体；
 // 枚举要求 Names/DisplayNames 长度一致
 func checkType(t reflect.Type) {
+	checkTypeGraph(t, make(map[reflect.Type]bool))
+}
+
+func checkTypeGraph(t reflect.Type, seen map[reflect.Type]bool) {
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem()
 	}
+	if seen[t] {
+		// 具名结构体可引用自己；纯切片/指针环没有可生成的叶子类型。
+		if t.Kind() == reflect.Slice {
+			for elem := t.Elem(); elem.Kind() == reflect.Slice || elem.Kind() == reflect.Ptr; elem = elem.Elem() {
+				if elem == t {
+					panic(fmt.Sprintf("fun: unsupported recursive slice type %s", t))
+				}
+			}
+		}
+		return
+	}
+	seen[t] = true
 	if strings.Contains(t.String(), "{}") {
 		panic(fmt.Sprintf("fun: %s generic types containing 'any' or interface{} are not supported", t.Name()))
 	}
@@ -51,10 +67,10 @@ func checkType(t reflect.Type) {
 			if isPrivate(f.Name) {
 				panic("fun:" + f.Name + " cannot be Private")
 			}
-			checkType(f.Type)
+			checkTypeGraph(f.Type, seen)
 		}
 	case reflect.Slice:
-		checkType(t.Elem())
+		checkTypeGraph(t.Elem(), seen)
 	default:
 		name := t.Name()
 		if name == "" {
@@ -64,147 +80,136 @@ func checkType(t reflect.Type) {
 	}
 }
 
-// checkDto 运行时校验请求数据：
-// 非指针字段必须出现在请求中且非 nil；嵌套 struct/slice 递归；枚举值必须在范围内
-func checkDto(dtoType reflect.Type, dtoMap any, methodName string) error {
-	t := dtoType
+// dtoCheck 是注册期构建的只读校验计划。先登记节点再展开，以支持递归 DTO。
+type dtoCheck struct {
+	kind     reflect.Kind
+	typ      reflect.Type
+	enum     bool
+	fields   []dtoField
+	element  *dtoCheck
+	nullable bool // 仅用于切片元素
+	elemName string
+}
+
+type dtoField struct {
+	name, key string
+	required  bool
+	check     *dtoCheck
+}
+
+func buildDTOCheck(t reflect.Type, plans map[reflect.Type]*dtoCheck) *dtoCheck {
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem()
 	}
-	switch t.Kind() {
+	if plan := plans[t]; plan != nil {
+		return plan
+	}
+	p := &dtoCheck{kind: t.Kind(), typ: t}
+	plans[t] = p
+	switch p.kind {
 	case reflect.Struct:
-		obj, ok := dtoMap.(map[string]any)
-		if !ok {
-			return callError(fmt.Errorf("fun: method %s DTO %s must be an object", methodName, t.Name()))
-		}
-		for i := 0; i < t.NumField(); i++ {
+		p.fields = make([]dtoField, t.NumField())
+		for i := range p.fields {
 			f := t.Field(i)
-			value, ok := obj[firstLetterToLower(f.Name)]
-			if !ok {
-				// 兼容按原始字段名（首字母大写）传参的客户端
-				value, ok = obj[f.Name]
+			kind := f.Type.Kind()
+			p.fields[i] = dtoField{f.Name, firstLetterToLower(f.Name), kind != reflect.Ptr && kind != reflect.Slice, buildDTOCheck(f.Type, plans)}
+		}
+	case reflect.Slice:
+		elem := t.Elem()
+		p.nullable = elem.Kind() == reflect.Ptr
+		p.element = buildDTOCheck(elem, plans)
+		p.elemName = elem.Name()
+	case reflect.Uint8:
+		p.enum = t.Implements(enumType) || t.Implements(displayEnumType)
+	}
+	return p
+}
+
+func (p *dtoCheck) validate(value any, method string) error {
+	switch p.kind {
+	case reflect.Struct:
+		obj, ok := value.(map[string]any)
+		if !ok {
+			return callError(fmt.Errorf("fun: method %s DTO %s must be an object", method, p.typ.Name()))
+		}
+		for _, field := range p.fields {
+			v, ok := obj[field.key]
+			if !ok && field.key != field.name {
+				v = obj[field.name]
 			}
-			// 非指针且非切片字段必须存在且非 null；切片字段允许 null（反序列化为 nil slice）
-			if f.Type.Kind() != reflect.Ptr && f.Type.Kind() != reflect.Slice && (!ok || value == nil) {
-				return callError(fmt.Errorf("fun: %s Dto must be a pointer or have a corresponding field in the map", f.Name))
-			}
-			ft := f.Type
-			if ft.Kind() == reflect.Ptr {
-				ft = ft.Elem()
-			}
-			if (ft.Kind() == reflect.Struct || ft.Kind() == reflect.Slice) && value != nil {
-				if err := checkDto(ft, value, methodName); err != nil {
-					return err
+			if v == nil {
+				if field.required {
+					return callError(fmt.Errorf("fun: %s Dto must be a pointer or have a corresponding field in the map", field.name))
 				}
+				continue
 			}
-			if ft.Kind() == reflect.Uint8 && value != nil && (ft.Implements(displayEnumType) || ft.Implements(enumType)) {
-				if err := checkEnumValue(ft, value, f.Name); err != nil {
-					return err
-				}
+			if err := field.check.validateValue(v, method, field.name); err != nil {
+				return err
 			}
 		}
 	case reflect.Slice:
-		list, ok := dtoMap.([]any)
+		list, ok := value.([]any)
 		if !ok {
-			return callError(fmt.Errorf("fun: Dto must be an array"))
+			return callError(errors.New("fun: Dto must be an array"))
 		}
-		for _, value := range list {
-			et0 := t.Elem()
-			et := et0
-			if et.Kind() == reflect.Ptr {
-				et = et.Elem()
-			}
-			// 指针元素允许 null，值元素必须非空
-			if et0.Kind() != reflect.Ptr && value == nil {
-				return callError(fmt.Errorf("fun:%s Dto must be a pointer or have a corresponding field in the map", et0.Name()))
-			}
-			if (et.Kind() == reflect.Struct || et.Kind() == reflect.Slice) && value != nil {
-				if err := checkDto(et, value, methodName); err != nil {
-					return err
+		for _, v := range list {
+			if v == nil {
+				if !p.nullable {
+					return callError(fmt.Errorf("fun:%s Dto must be a pointer or have a corresponding field in the map", p.elemName))
 				}
+				continue
 			}
-			if et.Kind() == reflect.Uint8 && value != nil && (et.Implements(displayEnumType) || et.Implements(enumType)) {
-				if err := checkEnumValue(et, value, et.Name()); err != nil {
-					return err
-				}
+			if err := p.element.validateValue(v, method, p.element.typ.Name()); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
 }
 
-// checkEnumValue 运行时校验枚举值是否在范围内。
-// 必须在原始数值上先判范围再转 uint8：否则 256/512 等越界值先被截断成
-// 合法小值（256→0），绕过范围检查后静默落到错误的枚举项上
-func checkEnumValue(t reflect.Type, value any, name string) error {
-	var max uint8
-	enumValue := reflect.New(t).Elem()
-	if t.Implements(displayEnumType) {
-		max = uint8(len(enumValue.Interface().(displayEnum).Names()))
-	} else {
-		max = uint8(len(enumValue.Interface().(enum).Names()))
+func (p *dtoCheck) validateValue(v any, method, name string) error {
+	if p.enum {
+		return checkEnumValue(p.typ, v, name)
 	}
-	outOfRange := callError(errors.New("Fun:" + name + " Dto value out of range"))
-	var num uint8
+	if p.kind == reflect.Struct || p.kind == reflect.Slice {
+		return p.validate(v, method)
+	}
+	return nil
+}
+
+// 在原始数值上判范围，避免 256 等值先截断为合法的 uint8。
+func checkEnumValue(t reflect.Type, value any, name string) error {
+	limit := min(len(reflect.Zero(t).Interface().(enum).Names()), 256)
+	var valid bool
 	switch v := value.(type) {
 	case float64:
-		if v < 0 || v != math.Trunc(v) || v >= float64(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v >= 0 && v < float64(limit) && v == math.Trunc(v)
 	case float32:
 		f := float64(v)
-		if f < 0 || f != math.Trunc(f) || f >= float64(max) {
-			return outOfRange
-		}
-		num = uint8(f)
+		valid = f >= 0 && f < float64(limit) && f == math.Trunc(f)
 	case uint8:
-		num = v
+		valid = int(v) < limit
 	case uint16:
-		if v >= uint16(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v < uint16(limit)
 	case uint32:
-		if v >= uint32(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v < uint32(limit)
 	case uint64:
-		if v >= uint64(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v < uint64(limit)
 	case int:
-		if v < 0 || v >= int(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v >= 0 && v < limit
 	case int8:
-		if v < 0 || int(v) >= int(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v >= 0 && int(v) < limit
 	case int16:
-		if v < 0 || int(v) >= int(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v >= 0 && int(v) < limit
 	case int32:
-		if v < 0 || int64(v) >= int64(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v >= 0 && v < int32(limit)
 	case int64:
-		if v < 0 || v >= int64(max) {
-			return outOfRange
-		}
-		num = uint8(v)
+		valid = v >= 0 && v < int64(limit)
 	default:
 		return callError(errors.New("Fun:" + name + " Dto enum value type is not supported"))
 	}
-	if num >= max {
-		return outOfRange
+	if !valid {
+		return callError(errors.New("Fun:" + name + " Dto value out of range"))
 	}
 	return nil
 }

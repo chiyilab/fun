@@ -236,8 +236,8 @@ func TestLoggerKeepsUnknownFiles(t *testing.T) {
 	ConfigLogger(Logger{Level: TraceLevel, Mode: FileMode, LogFilePath: dir, ExpireLogsDays: 3})
 	defer ConfigLogger(Logger{Level: TraceLevel, Mode: TerminalMode})
 
-	// 写入路径：getNextLogFile 遍历目录解析文件名，旧逻辑会删除解析失败的文件
-	fileLogger("[test] hello")
+	// 写入与清理均应保留非托管文件。
+	writeLog("[test] hello")
 	// 清理路径
 	cleanupExpiredLogs()
 

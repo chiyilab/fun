@@ -68,21 +68,27 @@ func (s *Stream[T]) Send(message T) error {
 	}
 }
 
-// Close 主动结束流，触发 OnClose 回调
+// Close 主动结束流，关闭消息通道后同步执行 OnClose 回调。
 func (s *Stream[T]) Close() {
+	if cb := s.closeStream(); cb != nil {
+		cb()
+	}
+}
+
+// closeStream 只完成状态转换，返回由调用方执行的回调。
+// 框架异常终止时应先关闭 done，解除可能持锁阻塞的 Send。
+func (s *Stream[T]) closeStream() func() {
 	<-s.getReady()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
-		s.mu.Unlock()
-		return
+		return nil
 	}
 	s.closed = true
 	cb := s.onClose
-	s.mu.Unlock()
-	if cb != nil {
-		cb()
-	}
+	s.onClose = nil
 	close(s.ch)
+	return cb
 }
 
 // OnClose 注册关闭回调；可在业务方法 return *Stream[T] 之前同步调用。

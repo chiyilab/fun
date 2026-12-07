@@ -79,12 +79,12 @@ func (f *Fun) BindRoute(method, path string, handler RouteHandler, guardList ...
 		if prefix == "" || strings.HasSuffix(prefix, "/") {
 			panic(fmt.Sprintf("fun: BindRoute wildcard path %q invalid (no trailing '/' allowed before /*)", path))
 		}
-		for _, r := range f.wildcardRoutes[method] {
-			if r.prefix == prefix {
-				panic(fmt.Sprintf("fun: route %s %s/* already bound", method, prefix))
-			}
+		table := f.wildcardRoutes[method]
+		if table == nil {
+			table = new(wildcardTable)
+			f.wildcardRoutes[method] = table
 		}
-		f.wildcardRoutes[method] = append(f.wildcardRoutes[method], wildcardRoute{prefix: prefix, route: br})
+		table.add(prefix, br, method)
 		return nil
 	}
 	key := method + " " + path
@@ -93,6 +93,92 @@ func (f *Fun) BindRoute(method, path string, handler RouteHandler, guardList ...
 	}
 	f.routes[key] = br
 	return nil
+}
+
+// 小路由表直接扫描；超过阈值时按路径的各级前缀查表，避免随路由数线性增长。
+const wildcardIndexThreshold = 32
+
+type wildcardTable struct {
+	routes       []wildcardRoute
+	index        map[string]int
+	maxPrefixLen int
+}
+
+func (t *wildcardTable) add(prefix string, br boundRoute, method string) {
+	if _, _, ok := t.lookup(prefix); ok {
+		panic(fmt.Sprintf("fun: route %s %s/* already bound", method, prefix))
+	}
+	if t.index != nil {
+		t.index[prefix] = len(t.routes)
+	}
+	t.routes = append(t.routes, wildcardRoute{prefix: prefix, route: br})
+	t.maxPrefixLen = max(t.maxPrefixLen, len(prefix))
+	if len(t.routes) == wildcardIndexThreshold {
+		t.index = make(map[string]int, len(t.routes))
+		for i, r := range t.routes {
+			t.index[r.prefix] = i
+		}
+	}
+}
+
+func (t *wildcardTable) lookup(prefix string) (wildcardRoute, int, bool) {
+	if t.index != nil {
+		if i, ok := t.index[prefix]; ok {
+			return t.routes[i], i, true
+		}
+	} else {
+		for i, r := range t.routes {
+			if r.prefix == prefix {
+				return r, i, true
+			}
+		}
+	}
+	return wildcardRoute{}, 0, false
+}
+
+func (t *wildcardTable) match(path string) (wildcardRoute, string, bool) {
+	if t.index == nil {
+		for _, r := range t.routes {
+			if rest, ok := strings.CutPrefix(path, r.prefix); ok {
+				if rest == "" {
+					return r, path, true // 保留裸前缀匹配的既有行为。
+				}
+				if rest[0] == '/' {
+					return r, rest[1:], true
+				}
+			}
+		}
+		return wildcardRoute{}, "", false
+	}
+	best := len(t.routes)
+	end := min(len(path), t.maxPrefixLen)
+	if end < len(path) && path[end] != '/' {
+		end = strings.LastIndexByte(path[:end], '/')
+	}
+	if end <= 1 {
+		return wildcardRoute{}, "", false
+	}
+	for prefix := path[:end]; len(prefix) > 1; {
+		if i, ok := t.index[prefix]; ok && i < best {
+			best = i // 无论路径深度如何，都保留注册顺序优先。
+			if best == 0 {
+				break
+			}
+		}
+		i := strings.LastIndexByte(prefix, '/')
+		if i <= 0 {
+			break
+		}
+		prefix = prefix[:i]
+	}
+	if best == len(t.routes) {
+		return wildcardRoute{}, "", false
+	}
+	r := t.routes[best]
+	if len(r.prefix) == len(path) {
+		return r, path, true
+	}
+	return r, path[len(r.prefix)+1:], true
 }
 
 // handleRoute 执行自定义路由：合并查询与表单参数（application/x-www-form-urlencoded），
@@ -106,9 +192,13 @@ func (f *Fun) handleRoute(fastCtx *fasthttp.RequestCtx, r boundRoute, wildcard s
 	fastCtx.PostArgs().VisitAll(func(k, v []byte) {
 		data[string(k)] = string(v)
 	})
-	ctx := &Ctx{RequestCtx: fastCtx, Ip: clientIP(fastCtx), State: data}
+	ctx := Ctx{RequestCtx: fastCtx}
+	if len(r.guards) > 0 {
+		ctx.Ip = clientIP(fastCtx)
+		ctx.State = data
+	}
 	for _, g := range r.guards {
-		if err := (*g).(Guard).Guard(*ctx); err != nil {
+		if err := (*g).(Guard).Guard(ctx); err != nil {
 			ctx.sendError(err)
 			return
 		}

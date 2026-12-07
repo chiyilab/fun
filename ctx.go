@@ -2,11 +2,12 @@ package fun
 
 import (
 	"bytes"
-	json "encoding/json/v2"
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"io"
 	"net"
 	"reflect"
+	"sync"
 
 	"github.com/valyala/fasthttp"
 )
@@ -25,6 +26,8 @@ type Ctx struct {
 	// rawData 请求 data 字段的原始 JSON 字节（HTTP 路径填充）。
 	// 业务 DTO 解码优先用它：不经 map[string]any 的 float64 往返，大整数无精度丢失
 	rawData []byte
+
+	closeStream func() func() // 流式方法成功返回后由 invoke 填充。
 }
 
 var ctxType = reflect.TypeFor[Ctx]()
@@ -36,19 +39,37 @@ func (c *Ctx) remoteIP() net.IP            { return c.RequestCtx.RemoteIP() }
 func (c *Ctx) setStatusCode(code int)      { c.RequestCtx.SetStatusCode(code) }
 func (c *Ctx) write(p []byte) (int, error) { return c.RequestCtx.Write(p) }
 
-// send 写回响应，嵌套对象键统一转小写（兼容 TS/大小写敏感客户端）
+// send 写回响应，嵌套对象键统一转小写（兼容 TS/大小写敏感客户端）。
 func (c *Ctx) send(result Result[any]) {
+	if result.Status == successCode && result.Code == nil && result.Data == nil && result.Msg == nil {
+		_, _ = c.RequestCtx.WriteString(`{"status":0}`)
+		return
+	}
 	data, err := json.Marshal(result)
 	if err != nil {
 		c.sendError(err)
 		return
 	}
-	out, err := lowerKeysFromJSON(data)
-	if err != nil {
-		_, _ = c.write(data)
-		return
+	if result.Data != nil && !wireScalar(*result.Data) {
+		work := acquireLowerKeys(data)
+		if out, err := work.transform(); err == nil {
+			_, _ = c.write(out)
+			work.release()
+			return
+		}
+		work.release()
 	}
-	_, _ = c.write(out)
+	_, _ = c.write(data)
+}
+
+// 内建标量不含对象键，也没有自定义 JSON 编码。
+func wireScalar(v any) bool {
+	switch v.(type) {
+	case nil, bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, uintptr, float32, float64:
+		return true
+	default:
+		return false
+	}
 }
 
 // lowerKeysFromJSON 流式把 JSON 对象成员名首字母转小写：
@@ -56,19 +77,53 @@ func (c *Ctx) send(result Result[any]) {
 // int64 超过 2^53 不丢精度（9007199254740993 不会变 ...992）。
 // 代价是成员顺序保持原样（v1 的 map 中转会排序键）。
 func lowerKeysFromJSON(data []byte) ([]byte, error) {
-	dec := jsontext.NewDecoder(bytes.NewReader(data))
-	var buf bytes.Buffer
-	// AllowDuplicateNames：成员名小写化后可能撞名（Name/name），透传而非报错
-	enc := jsontext.NewEncoder(&buf, jsontext.AllowDuplicateNames(true))
+	work := acquireLowerKeys(data)
+	defer work.release()
+	out, err := work.transform()
+	return bytes.Clone(out), err
+}
 
-	type frame struct {
-		obj        bool // 对象帧需跟踪成员名位置
-		expectName bool // 对象帧内：true 表示下一个 token 应是成员名
+type lowerKeysWork struct {
+	reader bytes.Reader
+	buf    bytes.Buffer
+	dec    jsontext.Decoder
+	enc    jsontext.Encoder
+	input  int
+}
+
+var lowerKeysPool = sync.Pool{New: func() any { return new(lowerKeysWork) }}
+var allowDuplicateNames = jsontext.AllowDuplicateNames(true)
+
+func acquireLowerKeys(data []byte) *lowerKeysWork {
+	w := lowerKeysPool.Get().(*lowerKeysWork)
+	w.input = len(data)
+	w.reader.Reset(data)
+	w.dec.Reset(&w.reader)
+	// 转键后可能撞名（Name/name），保留两个字段。
+	w.enc.Reset(&w.buf, allowDuplicateNames)
+	return w
+}
+
+func (w *lowerKeysWork) release() {
+	// 大响应的编解码缓存不长驻池；reader 不持有业务响应。
+	if w.input > 64<<10 || w.buf.Cap() > 64<<10 {
+		return
 	}
-	var stack []frame
+	w.reader.Reset(nil)
+	w.buf.Reset()
+	lowerKeysPool.Put(w)
+}
+
+func (w *lowerKeysWork) transform() ([]byte, error) {
+	type frame struct {
+		obj        bool
+		expectName bool
+	}
+	var frames [16]frame
+	stack := frames[:0]
 
 	for {
-		tok, err := dec.ReadToken()
+		tok, err := w.dec.ReadToken()
 		if err == io.EOF {
 			break
 		}
@@ -100,12 +155,12 @@ func lowerKeysFromJSON(data []byte) ([]byte, error) {
 				}
 			}
 		}
-		if err := enc.WriteToken(tok); err != nil {
+		if err := w.enc.WriteToken(tok); err != nil {
 			return nil, err
 		}
 	}
 	// Encoder 按流式约定在顶层值后补换行，单文档场景去掉
-	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+	return bytes.TrimRight(w.buf.Bytes(), "\n"), nil
 }
 
 // sendError 写回错误响应

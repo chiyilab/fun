@@ -37,7 +37,7 @@ func (s *BugSvc) Ticker() (*Stream[string], error) {
 	return st, nil
 }
 
-func bugInvoke(t *testing.T, method string, data map[string]any) (*Result[any], error) {
+func bugInvoke(t *testing.T, method string, data map[string]any) (Result[any], error) {
 	t.Helper()
 	f := New()
 	if err := f.BindService(&BugSvc{}); err != nil {
@@ -219,7 +219,7 @@ func TestBugMethodNameCollision(t *testing.T) {
 	if _, ok := f.methods["CollideSvc.Cookie"]; !ok {
 		t.Fatal("Cookie method dropped due to name collision with fasthttp.RequestCtx")
 	}
-	res, err := func() (*Result[any], error) {
+	res, err := func() (Result[any], error) {
 		c := &Ctx{Ip: "1", MethodName: "Cookie", ServiceName: "CollideSvc"}
 		data := map[string]any{}
 		c.Data = &data

@@ -2,14 +2,12 @@ package fun
 
 import (
 	"bufio"
-	json "encoding/json/v2"
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
 	"runtime/debug"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/valyala/fasthttp"
@@ -29,19 +27,22 @@ func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
 		return
 	}
 
-	method, path := string(fastCtx.Method()), string(fastCtx.Path())
-	if r, ok := f.routes[method+" "+path]; ok {
-		f.handleRoute(fastCtx, r, "")
-		return
-	}
-	for _, r := range f.wildcardRoutes[method] {
-		if path == r.prefix || strings.HasPrefix(path, r.prefix+"/") {
-			f.handleRoute(fastCtx, r.route, strings.TrimPrefix(path, r.prefix+"/"))
+	path := string(fastCtx.Path())
+	if len(f.routes) != 0 || len(f.wildcardRoutes) != 0 {
+		method := string(fastCtx.Method())
+		if r, ok := f.routes[method+" "+path]; ok {
+			f.handleRoute(fastCtx, r, "")
 			return
+		}
+		if routes := f.wildcardRoutes[method]; routes != nil {
+			if r, rest, ok := routes.match(path); ok {
+				f.handleRoute(fastCtx, r.route, rest)
+				return
+			}
 		}
 	}
 
-	if ctx.path() != "/cell" {
+	if path != "/cell" {
 		ctx.setStatusCode(fasthttp.StatusNotFound)
 		return
 	}
@@ -98,31 +99,13 @@ func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
 		fastCtx.SetBodyStreamWriter(func(w *bufio.Writer) {
 			// 流式写出运行在 fasthttp 的写出 goroutine 上，handle 的 defer 兜不住：
 			// 这里必须自行 recover，否则业务 Send 的值 MarshalJSON panic 会击穿进程。
-			// finish 保证 streamDone 恰好 close 一次，解除业务 Send 阻塞
-			var closeDone sync.Once
-			finish := func() { closeDone.Do(func() { close(streamDone) }) }
+			defer finishStream(streamDone, ctx.closeStream)
 			defer func() {
 				if v := recover(); v != nil {
 					ErrorLogger(fmt.Sprintf("fun: stream writer panic (%s.%s): %v", ctx.ServiceName, ctx.MethodName, v), "\n"+string(debug.Stack()))
-					finish()
 				}
 			}()
-			writeLine := func(v any) bool {
-				data, err := json.Marshal(v)
-				if err != nil {
-					return false
-				}
-				if out, err := lowerKeysFromJSON(data); err == nil {
-					data = out
-				}
-				if _, err := fmt.Fprintf(w, "%s\n", data); err != nil {
-					return false
-				}
-				if err := w.Flush(); err != nil {
-					return false
-				}
-				return true
-			}
+
 			// 空闲心跳：业务长时间不 Send 时周期写一个空行。NDJSON 解析器
 			// 跳过空行（业务无感知），字节能让 NAT/CDN 的空闲计时器归零。
 			// 25s 需小于常见中间盒阈值（移动 CGNAT 约 60s、CDN 约 120s）。
@@ -132,16 +115,13 @@ func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
 				select {
 				case message, ok := <-streamCh:
 					if !ok {
-						finish()
 						return
 					}
-					if !writeLine(message) {
-						finish()
+					if writeNDJSON(w, message) != nil {
 						return
 					}
 				case <-heartbeat.C:
 					if _, err := w.WriteString("\n"); err != nil || w.Flush() != nil {
-						finish()
 						return
 					}
 				}
@@ -149,7 +129,32 @@ func (f *Fun) handle(fastCtx *fasthttp.RequestCtx) {
 		})
 		return
 	}
-	ctx.send(*result)
+	ctx.send(result)
+}
+
+// writeNDJSON 保持每条消息独立刷新，避免首条消息等待批处理。
+func writeNDJSON(w *bufio.Writer, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	if wireScalar(value) {
+		_, err = w.Write(data)
+	} else {
+		work := acquireLowerKeys(data)
+		defer work.release()
+		if out, lowerErr := work.transform(); lowerErr == nil {
+			data = out
+		}
+		_, err = w.Write(data)
+	}
+	if err != nil {
+		return err
+	}
+	if err := w.WriteByte('\n'); err != nil {
+		return err
+	}
+	return w.Flush()
 }
 
 // handlePanic 兜底处理 panic：完整堆栈记日志；
@@ -176,24 +181,25 @@ func (f *Fun) handlePanic(c *Ctx) {
 // invoke 按 "Service.Method" 查找并调用，返回成功结果
 // 流式方法时，业务返回的 *Stream[T] 完成通道注入（streamCh/streamDone 被创建并填充）
 // 预期错误（方法不存在、参数缺失、业务失败）以 error 返回，不 panic
-func (f *Fun) invoke(c *Ctx, streamCh *chan any, streamDone *chan struct{}) (*Result[any], error) {
+func (f *Fun) invoke(c *Ctx, streamCh *chan any, streamDone *chan struct{}) (Result[any], error) {
 	key := c.ServiceName + "." + c.MethodName
 	method, ok := f.methods[key]
 	if !ok {
-		return nil, errMethodNotFound
+		return Result[any]{}, errMethodNotFound
 	}
 
 	if err := f.callGuard(c, c.ServiceName); err != nil {
-		return nil, err
+		return Result[any]{}, err
 	}
 
-	var args []reflect.Value
+	var args [2]reflect.Value
+	nargs := 1
 	if method.dtoType != nil {
 		if c.Data == nil {
-			return nil, errDTORequired
+			return Result[any]{}, errDTORequired
 		}
-		if err := checkDto(method.dtoType, *c.Data, c.MethodName); err != nil {
-			return nil, err
+		if err := method.dtoPlan.validate(*c.Data, c.MethodName); err != nil {
+			return Result[any]{}, err
 		}
 		dto := reflect.New(method.dtoType).Elem()
 		// 优先按原始字节精确解码（不经 float64）；直接构造 Ctx 调 invoke（无 rawData）时回退 map 往返
@@ -206,78 +212,89 @@ func (f *Fun) invoke(c *Ctx, streamCh *chan any, streamDone *chan struct{}) (*Re
 		if decodeErr != nil {
 			// 客户端只收通用提示；详细原因记服务端日志，不外泄 Go 类型等内部信息
 			ErrorLogger("fun: decode request data ("+c.ServiceName+"."+c.MethodName+"): ", decodeErr.Error())
-			return nil, errInvalidData
+			return Result[any]{}, errInvalidData
 		}
-		args = append(args, dto)
+		args[1] = dto
+		nargs = 2
 	}
 
 	// 每请求创建新实例并注入 Ctx/Box 依赖，避免并发共享实例
 	instance := reflect.New(method.serviceType)
-	f.serviceWired(instance.Elem(), c)
-	values := instance.Method(method.methodIndex).Call(args)
+	f.serviceWired(instance.Elem(), method.fields, c)
+	args[0] = instance
+	values := method.function.Call(args[:nargs])
 	return callResult(c, values, method, streamCh, streamDone)
 }
 
 // streamInjector 流句柄的注入协议面：*Stream[T] 对任意 T 都满足
 type streamInjector interface {
 	Inject(chan any, chan struct{})
+	closeStream() func()
 }
 
 // callResult 将反射调用结果归一为 Result
 // 兼容三种签名：(error)、(T, error)、(*Stream[T], error)
 //   - 末位返回值是 error 且非 nil → 业务失败，返回 error
 //   - *Stream[T] 签名：注入推送通道，数据全经流推送
-func callResult(c *Ctx, values []reflect.Value, method methodInfo, streamCh *chan any, streamDone *chan struct{}) (*Result[any], error) {
-	if last := values[len(values)-1]; last.Type().Implements(errorType) {
-		if !last.IsNil() {
-			// 业务出错但可能已启动 goroutine 调 Send/Close：
-			// 注入一个已取消的流，让它们立即解除阻塞退出，避免 goroutine 泄漏
-			if method.isStream {
-				injectCancelledStream(values, method, streamCh, streamDone)
-			}
-			// 业务 Error() 构造的 Result[any] 作为 error 返回，sendError 里原样透传
-			var result Result[any]
-			if errors.As(last.Interface().(error), &result) {
-				return nil, result
-			}
-			return nil, last.Interface().(error)
+func callResult(c *Ctx, values []reflect.Value, method methodInfo, streamCh *chan any, streamDone *chan struct{}) (Result[any], error) {
+	if last := values[len(values)-1]; !last.IsNil() {
+		if method.isStream {
+			// 解除业务 goroutine 等待 Inject 的阻塞。
+			injectCancelledStream(values[0])
 		}
-		values = values[:len(values)-1]
+		err := last.Interface().(error)
+		var result Result[any]
+		if errors.As(err, &result) {
+			return Result[any]{}, result
+		}
+		return Result[any]{}, err
 	}
 
 	if method.isStream {
 		// (*Stream[T], error)：流固定在第 0 位
 		s, ok := values[0].Interface().(streamInjector)
 		if !ok || values[0].IsNil() {
-			return nil, errors.New("fun: method returned nil stream")
+			return Result[any]{}, errors.New("fun: method returned nil stream")
 		}
 		*streamCh = make(chan any)
 		*streamDone = make(chan struct{})
 		s.Inject(*streamCh, *streamDone)
-		r := success(nil)
-		return &r, nil
+		c.closeStream = s.closeStream
+		return Result[any]{}, nil
 	}
 
-	if len(values) == 0 {
+	if len(values) == 1 {
 		// () error：无数据返回
-		r := success(nil)
-		return &r, nil
+		return Result[any]{}, nil
 	}
-	r := success(values[0].Interface())
-	return &r, nil
+	return success(values[0].Interface()), nil
 }
 
 // injectCancelledStream 业务出错时注入已取消的流通道，
 // 使正在 Send/Close 上阻塞的业务 goroutine 立即解除并退出
-func injectCancelledStream(values []reflect.Value, method methodInfo, streamCh *chan any, streamDone *chan struct{}) {
-	s, ok := values[0].Interface().(streamInjector)
-	if !ok || values[0].IsNil() {
+func injectCancelledStream(value reflect.Value) {
+	s, ok := value.Interface().(streamInjector)
+	if !ok || value.IsNil() {
 		return
 	}
-	*streamCh = make(chan any)
-	*streamDone = make(chan struct{})
-	s.Inject(*streamCh, *streamDone)
-	close(*streamDone)
+	done := make(chan struct{})
+	s.Inject(make(chan any), done)
+	finishStream(done, s.closeStream)
+}
+
+func finishStream(done chan struct{}, closeStream func() func()) {
+	close(done)
+	if cb := closeStream(); cb != nil {
+		// 清理回调不能阻塞 writer 退出或建流错误的返回。
+		go func() {
+			defer func() {
+				if v := recover(); v != nil {
+					ErrorLogger(fmt.Sprintf("fun: stream OnClose panic: %v", v), "\n"+string(debug.Stack()))
+				}
+			}()
+			cb()
+		}()
+	}
 }
 
 // convert 将数据转为 JSON 再反序列化到目标类型，避免手写字段映射
