@@ -8,8 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/chiyiyilab/fun"
-	"github.com/chiyiyilab/fun/example/demo"
+	"github.com/chiyilab/fun"
+	"github.com/chiyilab/fun/example/demo"
 )
 
 func main() {

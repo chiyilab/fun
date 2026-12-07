@@ -1,9 +1,10 @@
-# fun 框架（github.com/chiyiyilab/fun）使用文档
+# fun 框架（github.com/chiyilab/fun）使用文档
 
-> 适用版本：**v1.6.0**，要求 Go 1.27 或更高版本。基于 fasthttp 的单端点 RPC 框架，
+> 适用版本：**v1.6.1**，要求 Go 1.27 或更高版本。基于 fasthttp 的单端点 RPC 框架，
 > 自带依赖注入、Guard 鉴权、NDJSON 流式响应、自定义路由与 Go / TypeScript 客户端生成。
-> Go module 路径 `github.com/chiyiyilab/fun`（v1.4.4 起；旧路径
-> `github.com/cyi-cc/fun` 仍可拉取 ≤v1.4.3）。
+> Go module 路径 `github.com/chiyilab/fun`（v1.6.1 起；GitHub 账号改名所致，
+> 历史路径 `github.com/chiyiyilab/fun`（v1.4.4–v1.6.0）与
+> `github.com/cyi-cc/fun`（≤v1.4.3）经重定向仍可拉取）。
 
 ## 版本沿革
 
@@ -22,6 +23,7 @@
 | v1.4.2 | 修复生成器：流方法 dto 参数名重复注解产生非法 TS（`dto: dto:T`） |
 | v1.4.3 | `Ctx.Ip` 解析 X-Forwarded-For 时从右向左跳过私网段，取真实客户端 IP |
 | v1.4.4 | Go module 迁移至 `github.com/chiyiyilab/fun` |
+| v1.6.1 | Go module 迁移至 `github.com/chiyilab/fun`（GitHub 账号改名） |
 | v1.5.0 | 升级至 Go 1.27，服务端迁移到 `encoding/json/v2` |
 | v1.6.0 | 优化 RPC 派发、DTO 校验、JSON/NDJSON 编码、通配路由与代码生成；修复 JSON 响应、启停、流式清理和指针切片生成；新增 `StreamWithContext` 与 `ConfigLoggerWithFileReuse` |
 
@@ -203,11 +205,11 @@ c.addResponseInterceptor((svc, m, result, context) => {
 
 ## 9. fun-cli：脚手架 / 生成 / 热更新 / 文档站
 
-配套 CLI 独立成仓 [github.com/chiyiyilab/fun-cli](https://github.com/chiyiyilab/fun-cli)
-（module `github.com/chiyiyilab/fun-cli`，纯标准库，`go install` 即用）：
+配套 CLI 独立成仓 [github.com/chiyilab/fun-cli](https://github.com/chiyilab/fun-cli)
+（module `github.com/chiyilab/fun-cli`，纯标准库，`go install` 即用）：
 
 ```bash
-go install github.com/chiyiyilab/fun-cli/cmd/fun@latest
+go install github.com/chiyilab/fun-cli/cmd/fun@latest
 ```
 
 | 命令 | 作用 |
@@ -219,7 +221,7 @@ go install github.com/chiyiyilab/fun-cli/cmd/fun@latest
 
 - `gen`/`run`/`docs` 产物与框架内置 `GenCode` 完全一致（同一份模板）；
   采集辅助测试里的 fun 导入路径按项目 go.mod 自适应——新项目
-  `github.com/chiyiyilab/fun`、旧项目 `github.com/cyi-cc/fun` 均可。
+  `github.com/chiyilab/fun`、旧项目 `github.com/cyi-cc/fun` 均可。
 - `fun docs` 的方法说明与字段备注可在页面编辑，自动保存到
   `fun-docs-edits.json`（`-edits` 改路径）；默认监听 `127.0.0.1:7788`。
 
