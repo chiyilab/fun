@@ -1,50 +1,46 @@
+[English README](../README.md) · **简体中文手册**
+
 # fun 使用手册
 
-> 适用版本：**v1.6.1+**，要求 **Go 1.27** 或更高版本。
-> Module 路径 `github.com/chiyilab/fun`。
-> 历史路径 `github.com/chiyiyilab/fun`（v1.4.4–v1.6.0）与 `github.com/cyi-cc/fun`（≤v1.4.3）
-> 经 GitHub 重定向仍可拉取，新项请直接用新路径。
+> [!NOTE]
+> - **适用版本**：`v1.6.1+`（要求 **Go 1.27** 或更高版本）
+> - **Module 路径**：`github.com/chiyilab/fun`
+> - **历史路径**：`github.com/chiyiyilab/fun`（v1.4.4–v1.6.0）与 `github.com/cyi-cc/fun`（≤ v1.4.3）经 GitHub 重定向仍可拉取，新项目请直接使用当前路径。
 
-fun 是基于 fasthttp 的单端点 RPC 框架：全部业务调用走 `POST /cell` 一个端点，
-按 `serviceName.methodName` 反射分发。你在 Go 里声明服务与方法签名一次，
-框架负责参数校验、依赖注入、鉴权、流式推送，并生成 TypeScript / Go 双端强类型客户端。
+`fun` 是基于 [fasthttp](https://github.com/valyala/fasthttp) 的单端点 RPC 框架：全部业务调用统一走 `POST /cell`，按 `serviceName.methodName` 反射分发。你只需在 Go 中声明一次服务与 DTO 签名，框架即自动完成参数校验、依赖注入、鉴权拦截、NDJSON 流式推送，并生成 **TypeScript / Go** 双端强类型客户端。
 
 ---
 
 ## 目录
 
-1. [安装与快速开始](#1-安装与快速开始)
-2. [服务定义与方法签名](#2-服务定义与方法签名)
-3. [DTO 类型系统](#3-dto-类型系统)
-4. [枚举](#4-枚举)
-5. [请求上下文 Ctx](#5-请求上下文-ctx)
-6. [依赖注入（Wired / Box）](#6-依赖注入wired--box)
-7. [Guard 鉴权](#7-guard-鉴权)
-8. [统一响应 Result 与错误处理](#8-统一响应-result-与错误处理)
-9. [线协议细节](#9-线协议细节)
-10. [流式响应（NDJSON）](#10-流式响应ndjson)
-11. [自定义路由](#11-自定义路由)
-12. [CORS 跨域](#12-cors-跨域)
-13. [服务器配置与生命周期](#13-服务器配置与生命周期)
-14. [日志](#14-日志)
-15. [TypeScript 客户端](#15-typescript-客户端)
-16. [Go 客户端](#16-go-客户端)
-17. [fun-cli 工具链](#17-fun-cli-工具链)
-18. [部署建议](#18-部署建议)
-19. [FAQ / 常见坑](#19-faq--常见坑)
-20. [版本沿革](#20-版本沿革)
+| 基础入门 | 核心机制 | 进阶能力 | 客户端与工具链 | 运维与参考 |
+|---|---|---|---|---|
+| 1. [安装与快速开始](#1-安装与快速开始) | 5. [请求上下文 Ctx](#5-请求上下文-ctx) | 10. [流式响应（NDJSON）](#10-流式响应ndjson) | 15. [TypeScript 客户端](#15-typescript-客户端) | 18. [部署建议](#18-部署建议) |
+| 2. [服务定义与方法签名](#2-服务定义与方法签名) | 6. [依赖注入（Wired / Box）](#6-依赖注入wired--box) | 11. [自定义路由](#11-自定义路由) | 16. [Go 客户端](#16-go-客户端) | 19. [FAQ / 常见问题](#19-faq--常见问题) |
+| 3. [DTO 类型系统](#3-dto-类型系统) | 7. [Guard 鉴权](#7-guard-鉴权) | 12. [CORS 跨域](#12-cors-跨域) | 17. [fun-cli 工具链](#17-fun-cli-工具链) | 20. [版本沿革](#20-版本沿革) |
+| 4. [枚举](#4-枚举) | 8. [统一响应 Result 与错误处理](#8-统一响应-result-与错误处理) | 13. [服务器配置与生命周期](#13-服务器配置与生命周期) | | |
+| | 9. [线协议与精度细节](#9-线协议与精度细节) | 14. [日志](#14-日志) | | |
 
 ---
 
 ## 1. 安装与快速开始
 
-要求 Go 1.27+：
+### 安装
+
+要求 **Go 1.27** 或更高版本：
 
 ```bash
 go get github.com/chiyilab/fun@latest
 ```
 
-最小可运行服务：
+也可以直接用配套脚手架创建完整项目（包含代码生成、热更新与在线文档站约定）：
+
+```bash
+go install github.com/chiyilab/fun-cli/cmd/fun@latest
+fun new myapp && cd myapp && go mod tidy && go run .
+```
+
+### 最小可运行服务
 
 ```go
 package main
@@ -52,336 +48,366 @@ package main
 import "github.com/chiyilab/fun"
 
 type HelloDto struct {
-    Name string
+	Name string
 }
 
 type GreetSvc struct{ fun.Ctx }
 
 func (s *GreetSvc) Hello(dto HelloDto) (string, error) {
-    return "hello " + dto.Name, nil
+	return "hello " + dto.Name, nil
 }
 
 func main() {
-    f := fun.GetFun()
-    if err := f.BindService(&GreetSvc{}); err != nil {
-        panic(err)
-    }
-    f.Start(8080)
+	f := fun.GetFun()
+	if err := f.BindService(&GreetSvc{}); err != nil {
+		panic(err)
+	}
+	f.Start(8080)
 }
 ```
 
+### 验证调用
+
 ```bash
-curl -X POST localhost:8080/cell \
+curl -X POST http://localhost:8080/cell \
   -H 'Content-Type: application/json' \
   -d '{"serviceName":"greetSvc","methodName":"hello","data":{"name":"world"}}'
 # {"data":"hello world","status":0}
 ```
 
-要点速览：
+**要点速览：**
 
-- `serviceName` / `methodName` 首字母大小写不敏感（服务端统一按首字母大写匹配导出方法）。
-- 响应键递归转首字母小写，前端按 camelCase 取值。
-- 非 `/cell` 路径返回 404；`/cell` 只接受 POST，其余方法 405。
+- `serviceName` 与 `methodName` 的首字母大小写不敏感，服务端统一按首字母大写匹配导出方法。
+- 响应对象的所有键会递归转为首字母小写（camelCase），贴合前端习惯。
+- 非 `/cell` 且未匹配自定义路由的路径返回 `404`；`/cell` 仅接受 `POST`，其余 HTTP 方法返回 `405`。
 
-也可以直接用脚手架起完整项目（含生成/热更新/文档站约定）：
+### 请求处理链路
 
-```bash
-go install github.com/chiyilab/fun-cli/cmd/fun@latest
-fun new myapp
+```mermaid
+flowchart TD
+    Req["HTTP 请求"] --> CORS{"启用 CORS?"}
+    CORS -->|"OPTIONS 预检"| Pre["204 直答"]
+    CORS -->|"继续"| Route{"路径匹配"}
+    Route -->|"/cell (POST)"| GlobalG["全局 Guard 链<br/>(BindGuard 注册序)"]
+    Route -->|"自定义路由 (BindRoute)"| RouteG["路由级 Guard 链"]
+    Route -->|"未命中"| NotFound["404"]
+    GlobalG -->|"error 短路"| ErrResp["统一 Result 错误响应"]
+    GlobalG -->|"nil"| SvcG["服务级 Guard 链<br/>(BindService 注册序)"]
+    SvcG -->|"error 短路"| ErrResp
+    SvcG -->|"nil"| DTO["DTO 必传校验与原始字节解码"]
+    DTO -->|"校验失败"| ErrResp
+    DTO -->|"通过"| Method["执行服务方法"]
+    Method -->|"普通响应"| Result["Result 信封 (camelCase 序列化)"]
+    Method -->|"Stream[T]"| NDJSON["NDJSON 流式推送 + 25s 心跳"]
 ```
 
 ---
 
 ## 2. 服务定义与方法签名
 
-服务是普通结构体，**嵌入 `fun.Ctx`**，导出方法即 RPC 端点：
+服务是一个嵌入了 `fun.Ctx` 的普通 Go 结构体，其导出方法会自动注册为 RPC 端点：
 
 ```go
 type OrderSvc struct {
-    fun.Ctx
-    DB *store.DB // 指针结构体字段自动注入（见第 6 节）；无需标签
+	fun.Ctx
+	DB *store.DB // 指针结构体字段会自动注入（见第 6 节），无需额外标签
 }
 ```
 
-**方法签名约束（注册期校验，违反即 panic）：**
+### 支持的方法签名
 
-| 形态 | 签名 | 用途 |
+注册期会严格校验方法签名，不符合以下五种形态之一会在启动时直接 `panic`：
+
+| 形态 | 方法签名示例 | 适用场景 |
 |---|---|---|
-| 无参数无返回数据 | `func (s *Svc) Ping() error` | 心跳、触发类 |
-| DTO + 无返回数据 | `func (s *Svc) Cancel(dto CancelDto) error` | 写操作 |
-| DTO + 返回数据 | `func (s *Svc) Get(dto GetDto) (OrderDto, error)` | 标准查询 |
-| 无 DTO + 返回数据 | `func (s *Svc) List() ([]OrderDto, error)` | 无参查询 |
-| 流式 | `func (s *Svc) Chat(dto ChatDto) (*fun.Stream[T], error)` | 流式推送 |
+| 无参无返回数据 | `func (s *Svc) Ping() error` | 心跳检测、无参触发操作 |
+| DTO + 无返回数据 | `func (s *Svc) Cancel(dto CancelDto) error` | 写操作、状态变更 |
+| DTO + 返回数据 | `func (s *Svc) Get(dto GetDto) (OrderDto, error)` | 标准查询、带返回值的写操作 |
+| 无 DTO + 返回数据 | `func (s *Svc) List() ([]OrderDto, error)` | 无参列表查询 |
+| 流式推送 | `func (s *Svc) Chat(dto ChatDto) (*fun.Stream[T], error)` | LLM 输出、实时日志、事件推送 |
 
-规则细节：
+### 核心规则
 
-- 参数**最多一个**，且必须是 struct 值（非指针）——即 DTO。
-- 返回值只支持 `error` / `(T, error)` / `(*Stream[T], error)` 三种。
-- 首字母小写的方法**不导出、不注册**。
-- 注册名：`服务结构体名.方法名`（`OrderSvc.Get`）；线上调用时首字母可小写。
-- **每请求新建服务实例**并注入 `Ctx` 与依赖——不要在服务结构体里放共享状态；
-  共享状态走依赖注入的单例（第 6 节）。
-- 返回数据 `T` 与 DTO 受同一套类型系统约束（下一节）。
+- **参数限制**：最多只能有 1 个参数，且必须是 **struct 值**（不能是指针），即 DTO。
+- **返回值限制**：仅支持 `error`、`(T, error)`、`(*fun.Stream[T], error)` 三种。
+- **可见性**：首字母小写的方法不导出、不注册。
+- **注册名**：默认格式为 `服务结构体名.方法名`（如 `OrderSvc.Get`）；调用时首字母可小写（如 `orderSvc.get`）。
+- **请求级隔离**：每次 RPC 请求都会新建一个服务实例并注入 `Ctx` 与依赖。**切勿在服务结构体中存放共享可变状态**，共享状态应通过依赖注入单例管理（见第 6 节）。
+- **返回类型约束**：返回值 `T` 与 DTO 遵循同一套类型系统约束（见第 3 节）。
 
-注册与启动：
+### 注册与启动
 
 ```go
-f := fun.GetFun()        // 默认实例；需要多实例时用 fun.New()
-err := f.BindService(&OrderSvc{}, &AuthGuard{}) // 服务级 Guard 可选，见第 7 节
-if err != nil {
-    log.Fatal(err) // 依赖装配失败以 error 返回；签名违法直接 panic
+f := fun.GetFun() // 获取进程默认实例；需要隔离多实例时使用 fun.New()
+if err := f.BindService(&OrderSvc{}, &AuthGuard{}); err != nil {
+	log.Fatal(err) // 依赖装配失败会返回 error；签名或类型违规则直接 panic
 }
 f.Start(8080)
 ```
 
-所有注册类 API（`BindService` / `BindGuard` / `BindRoute` / `CORS` / `Set*`）
-必须在 `Start` 之前调用，之后调用直接 panic（运行期注册表读取不持锁）。
+> [!IMPORTANT]
+> 所有注册与配置类 API（`BindService`、`BindGuard`、`BindRoute`、`CORS`、`SetBodyLimit`、`SetTimeouts`、`SetMaxConcurrency`）都**必须在 `Start` / `StartOn` 之前调用**。服务启动后运行期读取注册表不持锁，再次调用注册方法会直接 `panic`。
 
 ---
 
 ## 3. DTO 类型系统
 
-DTO 就是方法的唯一 struct 参数。类型系统在**注册期**递归校验，不支持的类型直接 panic——
-问题暴露在启动时，而不是生产运行期。
+DTO 是服务方法的唯一结构体参数。`fun` 会在**注册期**递归检查 DTO 与返回值的类型图，一旦发现不支持的类型立即 `panic`，把问题暴露在启动阶段，而不是留到生产运行期。
 
-**支持的类型：**
+### 支持的类型
 
-| 类别 | 类型 |
-|---|---|
-| 定宽整型 | `int8` `int16` `int32` `int64` `uint8` `uint16` `uint32` `uint64` |
-| 字符串 | `string` |
-| 布尔 | `bool` |
-| 具名结构体 | 自定义 struct（可嵌套、可递归引用自身） |
-| 切片 | `[]T`，T 为以上任意类型 |
-| 指针 | `*T`——表示**可空/可省略**字段 |
-| 枚举 | uint8 底线的具名类型 + `Names()` 方法（见第 4 节） |
+| 类别 | 具体类型 | 说明 |
+|---|---|---|
+| 定宽整型 | `int8` `int16` `int32` `int64` `uint8` `uint16` `uint32` `uint64` | 明确位宽，跨平台语义一致 |
+| 字符串 | `string` | 推荐用于文本及高精度小数（如金额 `"199.00"`） |
+| 布尔 | `bool` | — |
+| 具名结构体 | 自定义 `struct` | 支持嵌套及递归引用自身 |
+| 切片 | `[]T` | `T` 为上述任意支持的类型 |
+| 指针 | `*T` | 表示**可空 / 可省略**字段 |
+| 枚举 | 底层为 `uint8` 的具名类型 | 需实现 `Names()` 方法（见第 4 节） |
 
-**明确不支持（注册期 panic）：**
+### 明确禁用的类型（注册期 panic）
 
-- `int` / `uint`（位宽不定，跨平台不可移植）——用 `int64` 等定宽类型
-- `float32` / `float64`（精度不可控）——**小数用 string 传输**（如金额 `"199.00"`）
-- `map` / `any` / `interface{}`（无 schema，无法生成强类型客户端）
-- 匿名结构体、私有（首字母小写）类型、私有字段
-- 空结构体、含 any 的泛型类型
+- **`int` / `uint`**：位宽随平台变化，请使用 `int64` 等定宽类型。
+- **`float32` / `float64`**：二进制浮点存在精度丢失风险，**小数与金额请使用 `string` 传输**。
+- **`map` / `any` / `interface{}`**：缺乏静态 schema，无法生成强类型客户端。
+- **匿名结构体、私有类型（首字母小写）、私有字段**：无法跨包导出或生成类型定义。
+- **空结构体 `struct{}`、包含 `any` 的泛型结构体**：无有效字段或无法确定类型。
 
-**必传与可空：**
+### 必传与可空语义
 
 ```go
 type CreateOrderDto struct {
-    Sku    string   // 非指针非切片 → 必传，漏传或 null 请求被拒绝
-    Count  int64    // 必传
-    Note   *string  // 指针 → 可空、可省略
-    Tags   []string // 切片 → 可省略（省略时为 nil）
+	Sku   string   // 非指针非切片 → 必传，缺失或传 null 会被框架拒绝
+	Count int64    // 必传
+	Note  *string  // 指针 → 可空、可省略
+	Tags  []string // 切片 → 可省略（未传时为 nil）
 }
 ```
 
-- 校验在方法调用前完成：**非指针且非切片字段必须出现且非 null**，否则请求被拦截返回错误，
-  业务方法不会执行。
-- 切片元素为指针类型时，元素可 null；非指针元素遇 null 拒绝。
-- 嵌套 struct 递归适用同一规则。
+- **前置校验**：框架会在进入业务方法前完成校验。所有**非指针且非切片**的字段必须存在且非 `null`，否则直接返回错误，业务方法不会执行。
+- **切片元素**：切片元素为指针类型（如 `[]*ItemDto`）时允许元素为 `null`；非指针元素遇到 `null` 会被拒绝。
+- **嵌套递归**：嵌套结构体递归适用相同的必传与可空规则。
 
-**键名匹配：** 请求 JSON 键按大小写不敏感匹配 Go 字段（v1.5+ json/v2 加了
-`MatchCaseInsensitiveNames` 显式保持 v1 线协议习惯）——`{"sku": ...}` 与 `{"Sku": ...}` 都能命中 `Sku`。
+### 键名匹配
+
+请求 JSON 的字段名采用**大小写不敏感**匹配（基于 `encoding/json/v2` 的 `MatchCaseInsensitiveNames`），因此 `{"sku": "x"}` 与 `{"Sku": "x"}` 均能正确绑定到 `Sku` 字段。
 
 ---
 
 ## 4. 枚举
 
-枚举是 uint8 底线的具名类型，实现 `Names()`，可选 `DisplayNames()`：
+枚举是基于 `uint8` 的具名类型，必须实现 `Names() []string`，可选实现 `DisplayNames() []string`：
 
 ```go
 type OrderStatus uint8
 
-func (OrderStatus) Names() []string        { return []string{"Pending", "Paid", "Shipped"} }
-func (OrderStatus) DisplayNames() []string { return []string{"待支付", "已支付", "已发货"} }
+func (OrderStatus) Names() []string {
+	return []string{"Pending", "Paid", "Shipped"}
+}
+
+func (OrderStatus) DisplayNames() []string {
+	return []string{"待支付", "已支付", "已发货"}
+}
 ```
 
-- `Names` 与 `DisplayNames` 长度必须一致（注册期校验）。
-- 线上传输数字下标；服务端在原始数值上校验范围（0 ≤ v < len(Names)），
-  越界或非整数拒绝——256 之类会先比范围再截断，不会静默绕回 0。
-- TS 客户端生成同名 `enum`（`Pending`/`Paid`/`Shipped` 成员与顺序一致）。
+- **长度一致性**：若同时实现了 `DisplayNames()`，其切片长度必须与 `Names()` 一致（注册期校验，不等则 `panic`）。
+- **传输与范围校验**：线上传输数字下标（`0, 1, 2...`）。服务端会在原始数值上直接校验 `0 <= v < len(Names())`，越界（如 `256`）或非整数会被拒绝，不会发生 `uint8` 截断回绕。
+- **客户端生成**：TypeScript 生成同名 `enum`（成员与 `Names()` 顺序一致）；Go 客户端生成同名 `uint8` 类型、常量以及 `Values()` / `DisplayNames()` 辅助方法。
 
 ---
 
 ## 5. 请求上下文 Ctx
 
-服务结构体嵌入的 `fun.Ctx` 在每请求实例化时注入：
+嵌入在服务结构体中的 `fun.Ctx` 会在每次请求实例化时自动注入：
 
 ```go
 type Ctx struct {
-    Ip          string                 // 客户端 IP（已解析 X-Forwarded-For）
-    State       map[string]string      // 客户端随请求携带的 state 字典
-    MethodName  string                 // 当前方法名
-    ServiceName string                 // 当前服务名
-    Data        *map[string]any        // 请求 data 的 map 形态（一般用不到，DTO 已解码好）
-    RequestCtx  *fasthttp.RequestCtx   // 底层 fasthttp 上下文（高级用法逃生舱）
+	Ip          string               // 客户端真实 IP（已解析 X-Forwarded-For）
+	State       map[string]string    // 客户端随请求携带的 state 字典
+	MethodName  string               // 当前调用的方法名
+	ServiceName string               // 当前调用的服务名
+	Data        *map[string]any      // 请求 data 的 map 形态（一般无需使用，DTO 已解码）
+	RequestCtx  *fasthttp.RequestCtx // 底层 fasthttp 上下文（用于读写 Header/Cookie 等）
 }
 ```
 
-典型用法：
+### 典型用法
 
 ```go
 func (s *OrderSvc) Create(dto CreateOrderDto) (OrderDto, error) {
-    userId := s.State["uid"]  // Guard 校验后写入的会话信息也可经 State 传递
-    ip := s.Ip                // 风控日志
-    _ = s.RequestCtx          // 需要读写原始 header 时用
-    ...
+	token := s.State["token"] // 读取客户端携带的 state
+	ip := s.Ip                // 读取客户端真实 IP（可用于风控日志）
+	uid := s.RequestCtx.UserValue("uid") // 读取 Guard 注入的用户信息
+	_ = token
+	_ = ip
+	_ = uid
+	// ...
 }
 ```
 
-**IP 解析（v1.4.3+）：** 存在 `X-Forwarded-For` 时从右向左跳过私网/回环段，
-取第一个公网地址——多级代理下拿到真实客户端 IP 而不是内网网关。
+> [!TIP]
+> **真实 IP 解析**：当请求存在 `X-Forwarded-For` 时，`Ctx.Ip` 会从右向左跳过私网与回环地址段，取第一个公网 IP，确保在多级反向代理（如 CDN → Nginx → 后端）下依然能拿到真实客户端 IP。
 
 ---
 
 ## 6. 依赖注入（Wired / Box）
 
-fun 内置一个极简容器。**Box = 单例**，按指针类型 `*T` 索引：
+`fun` 内置了一个轻量级依赖注入容器。在容器概念中，**Box 即单例**，按指针类型 `*T` 进行唯一索引。
 
 ```go
 type Config struct {
-    Port int64
+	Port int64
 }
 
+// New 为可选初始化钩子：无参数，返回值可为 () 或 (error)
 func (c *Config) New() error {
-    // 可选初始化钩子：无参，返回 () 或 (error)
-    // 连接类资源（DB/Redis）在这里建连；返回 error 即装配失败
-    return nil
-}
-
-type OrderSvc struct {
-    fun.Ctx
-    Cfg *Config // 服务字段：自动注入，未装配过则在绑定期创建
+	// 数据库、Redis 等连接资源建议在此初始化；返回 error 则表示装配失败
+	return nil
 }
 
 type OrderStore struct {
-    Cfg *Config `fun:"auto"` // Box 内部：需要 auto 标签才参与递归装配
+	Cfg *Config `fun:"auto"` // Box 内部字段：必须带 fun:"auto" 才会参与递归注入
+}
+
+type OrderSvc struct {
+	fun.Ctx
+	Store *OrderStore // 服务/Guard 字段：自动注入，无需标签
 }
 
 func main() {
-    f := fun.GetFun()
-    cfg, err := fun.Wired[Config]() // 显式创建/获取单例
-    if err != nil { log.Fatal(err) }
-    _ = cfg
-    f.BindService(&OrderSvc{})
-    f.Start(8080)
+	f := fun.GetFun()
+
+	// 可显式获取或提前触发单例初始化
+	cfg, err := fun.Wired[Config]()
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = cfg
+
+	if err := f.BindService(&OrderSvc{}); err != nil {
+		log.Fatal(err)
+	}
+	f.Start(8080)
 }
 ```
 
-规则：
+### 装配规则
 
-- `Wired[T]()` 泛型入口：`*T` 的单例，重复调用返回同一实例。
-- 字段注入规则按宿主类型分两种：
-  - **服务与 Guard 结构体**：导出字段只要是指向结构体的指针就会被自动装配——容器已有该 Box
-    直接注入，没有则在绑定期自动创建（递归解开其自身依赖），无需任何标签；
-  - **Box 结构体内部**（被注入的依赖自身）：只有带 **`fun:"auto"` 标签**的字段参与递归装配
-    （A 依赖 B 依赖 C 自动链式创建），无标签字段保持 nil——防止无意触发整棵依赖树。
-- **循环依赖**（A→B→A）：先入容器占位再装配，靠占位引用解开。
-- `New()` 签名必须是 `()` 或 `() error`，其他签名注册期 panic。
-- 装配失败是**粘性错误**：同类型再次 `Wired` 返回同一 error，不会反复重连；
-  `BindService` 时若依赖的 Box 带粘性错误，BindService 返回 error。
-- 推荐启动顺序：先 `Wired` 基础配置/平台单例，再 `BindService`。
+1. **单例入口 `fun.Wired[T]()`**：创建或获取 `*T` 单例，多次调用返回同一个实例。
+2. **宿主差异**：
+   - **服务与 Guard 结构体**：所有导出且为**结构体指针**的字段都会自动装配。容器已有该 Box 则直接注入，没有则在绑定期自动创建并递归解开其依赖，无需标签。
+   - **Box 结构体内部**（被注入的依赖自身）：只有显式标注了 `` `fun:"auto"` `` 标签的字段才会参与递归装配；未标注的字段保持 `nil`，避免无意间拉起整棵无关依赖树。
+3. **循环依赖处理**：支持 `A → B → A` 类型的循环依赖。容器会先创建占位实例并注册，再递归装配其字段。
+4. **`New()` 钩子约束**：签名必须为 `()` 或 `() error`，否则注册期直接 `panic`。
+5. **粘性错误**：若某类型的 `New()` 返回了 error，该错误会被缓存为粘性状态；后续再次 `Wired` 或 `BindService` 依赖该类型时会直接返回同一 error，不会反复触发重连。
+
+> [!TIP]
+> 推荐启动顺序：先调用 `fun.Wired[Config]()` 等初始化基础配置与平台连接单例，再调用 `f.BindService(...)` 绑定业务服务。
 
 ---
 
 ## 7. Guard 鉴权
 
-Guard 是方法调用前的拦截器。接口：
+Guard 是方法执行前的拦截器，定义如下：
 
 ```go
 type Guard interface {
-    Guard(ctx Ctx) error
+	Guard(ctx Ctx) error
 }
 ```
 
-- 返回 `nil` 放行；返回 error **短路**——后续 Guard 与业务方法不再执行，
-  error 走统一 Result 错误响应（`fun.Error(code, msg)` 可携带业务错误码）。
-- **执行顺序：全局 Guard（`BindGuard` 注册序）→ 服务级 Guard（`BindService` 注册序）**，
-  首个非 nil error 短路。
+### 执行机制
+
+- **放行与短路**：返回 `nil` 表示放行；返回非 `nil` error 则立即**短路**，后续 Guard 与业务方法不再执行，错误通过统一 `Result` 响应返回客户端。
+- **执行顺序**：**全局 Guard**（按 `BindGuard` 注册顺序）→ **服务级 Guard**（按 `BindService` 传入顺序）。
 
 ```go
 type AuthGuard struct{}
 
 func (g *AuthGuard) Guard(ctx fun.Ctx) error {
-    token := ctx.State["token"]
-    if token == "" {
-        return fun.Error(4001, "未登录")
-    }
-    // 校验通过；需要把解析结果传给业务层时：
-    // ctx.RequestCtx.SetUserValue("uid", uid) —— 业务方法里 s.RequestCtx.UserValue("uid") 取回
-    return nil
+	token := ctx.State["token"]
+	if token == "" {
+		return fun.Error(4001, "未登录")
+	}
+	// 校验通过后，可通过 RequestCtx.SetUserValue 将身份信息传递给业务方法
+	ctx.RequestCtx.SetUserValue("uid", parseUID(token))
+	return nil
 }
 
 func main() {
-    f := fun.GetFun()
-    f.BindGuard(&LogGuard{})                        // 全局：所有服务生效
-    f.BindService(&OrderSvc{}, &AuthGuard{})        // 服务级：仅 OrderSvc
-    f.BindService(&PingSvc{})                       // 不绑服务级 Guard
+	f := fun.GetFun()
+	_ = f.BindGuard(&LogGuard{})                 // 全局：对所有服务生效
+	_ = f.BindService(&OrderSvc{}, &AuthGuard{}) // 服务级：仅对 OrderSvc 生效
+	_ = f.BindService(&PingSvc{})                // 不绑定服务级 Guard
 }
 ```
 
-- Guard 本身也是 Box：结构体字段同样享受依赖注入。
-- 自定义路由也能绑 Guard（见第 11 节），Guard 收到的 `Ctx.State` 已合并 URL 查询与表单参数——
-  token 放查询参数即可鉴权回调类端点。
-- 推荐姿势（vividai 实践）：**显式端点策略表**（缺省拒绝）+ Guard 从 HttpOnly Cookie 读会话，
-  对象级授权在服务层用 `SetUserValue` 传递的校验结果完成。
+- **Guard 也是 Box**：Guard 结构体内部同样支持指针字段的依赖注入。
+- **自定义路由复用**：`BindRoute` 同样支持挂载 Guard（见第 11 节）。在自定义路由中，`Ctx.State` 会自动合并 URL 查询参数与表单参数，方便回调或直链鉴权。
+- **工程实践建议**：鉴权信息（如 HttpOnly Cookie 或 Bearer Token）在 Guard 层统一校验后，通过 `ctx.RequestCtx.SetUserValue(...)` 传递给业务方法，业务层使用 `s.RequestCtx.UserValue(...)` 读取并执行对象级权限校验。
 
 ---
 
 ## 8. 统一响应 Result 与错误处理
 
-所有 RPC 响应统一为 Result 信封：
+所有非流式 RPC 响应均包裹在统一的 `Result` 信封中：
 
 ```ts
 type result<T> = {
-  code?: number;   // 业务错误码（仅 status=2）
-  data?: T;        // 成功数据；为 nil 时整个字段省略
-  msg?: string;    // 错误描述
-  status: number;  // 状态分类，见下表
-}
+  code?: number;  // 业务错误码（uint16，仅当 status === 2 时存在）
+  data?: T;       // 成功返回的数据；为 nil 时省略整个字段
+  msg?: string;   // 错误描述
+  status: number; // 状态分类，见下表
+};
 ```
 
-| status | 含义 | 来源 |
-|---|---|---|
-| 0 | 成功 | — |
-| 1 | 调用失败 | 框架/协议/基础设施错误（非法 JSON、方法不存在、DTO 校验失败、业务 panic 兜底等） |
-| 2 | 业务失败 | 业务返回 `fun.Error(code, msg)`，code/msg 原样透传 |
-| 4 | 外部失败 | 客户端侧请求失败或调用方取消（abort） |
-| 5 | 外部超时 | 客户端侧明确的超时 |
+### 状态码定义
 
-业务错误的标准写法：
+| `status` | 含义 | 来源与触发场景 |
+|---|---|---|
+| `0` | 成功 | 业务方法返回 `err == nil` |
+| `1` | 调用失败 | 框架/协议/基础设施错误（如非法 JSON、方法不存在、DTO 校验失败、普通 `errors.New`、业务 panic 兜底等） |
+| `2` | 业务失败 | 业务或 Guard 返回 `fun.Error(code, msg)`，其中的 `code`（`uint16`）与 `msg` 原样透传 |
+| `4` | 外部失败 | 客户端侧请求失败（如网络断开、非 200 状态、调用方 `AbortSignal` 取消） |
+| `5` | 外部超时 | 客户端侧明确的请求超时 |
+
+### 业务错误标准写法
 
 ```go
 func (s *OrderSvc) Cancel(dto CancelDto) error {
-    if dto.Reason == nil {
-        return fun.Error(4004, "必须填写取消原因") // status=2, code=4004
-    }
-    return nil
+	if dto.Reason == nil {
+		return fun.Error(4004, "必须填写取消原因") // status=2, code=4004
+	}
+	return nil
 }
 ```
 
-其他细节：
+### 序列化与安全细节
 
-- 返回普通 `errors.New(...)`：`status=1`，`msg` 为 err.Error()，无 code。
-- **内部错误脱敏**：框架内部错误（JSON 解析细节、反射类型名）只记服务端日志，
-  客户端收到固定提示，不外泄实现细节。
-- 业务 panic 由框架兜底转错误响应，不会拖垮进程；panic 堆栈记日志。
-- 成功时空 slice 序列化为 `[]` 而不是 null；data 为 nil 时整个 `data` 字段省略。
-- 纯成功且无数据时响应是极致压缩的 `{"status":0}`。
+- **普通 error**：返回 `errors.New(...)` 时，响应为 `status=1`，`msg` 为 `err.Error()`，不含 `code`。
+- **内部错误脱敏**：JSON 解析细节、反射类型名等框架内部错误仅记录到服务端日志，客户端只收到固定安全提示，避免泄露实现细节。
+- **Panic 兜底**：业务方法发生 panic 时，框架自动捕获并记录堆栈日志，向客户端返回错误响应，不会导致服务进程崩溃。
+- **空切片与无数据**：空切片 `[]T{}` 序列化为 `[]` 而非 `null`；无返回数据或 `data` 为 `nil` 时省略 `data` 字段（纯成功响应极简为 `{"status":0}`）。
 
 前端统一处理示例：
 
 ```ts
 const r = await api.orderSvc.cancel({ id, reason: null });
-if (r.status === 2 && r.code === 4004) toast(r.msg);   // 业务错误：展示
-else if (r.status !== 0) toast("网络或服务异常");        // 其他：笼统提示
+if (r.status === 2 && r.code === 4004) {
+	toast.warning(r.msg); // 明确的业务错误：直接展示提示
+} else if (r.status !== 0) {
+	toast.error("网络或服务异常，请稍后重试"); // 框架/网络错误：统一兜底提示
+}
 ```
 
 ---
 
-## 9. 线协议细节
+## 9. 线协议与精度细节
 
-请求固定 `POST /cell`，body：
+### 请求格式
+
+所有 RPC 请求固定发送至 `POST /cell`，请求体为 JSON：
 
 ```json
 {
@@ -392,107 +418,113 @@ else if (r.status !== 0) toast("网络或服务异常");        // 其他：笼�
 }
 ```
 
-- `serviceName` / `methodName` 必填，首字母大小写不敏感；缺任一返回错误。
-- `data` 可选（无 DTO 方法省略）；`"data": null` 视为未提供。
-- `state` 可选，字符串字典，服务端经 `Ctx.State` 读取——鉴权 token、
-  请求标识、会话纪元这类"每次调用都要带但不是业务参数"的东西放这里。
+- `serviceName`、`methodName`：必填，首字母大小写不敏感。
+- `data`：可选（无 DTO 的方法可省略）；`"data": null` 等价于未提供。
+- `state`：可选字符串字典，服务端通过 `Ctx.State` 读取，适合传递 token、请求 ID、会话纪元等横切元数据。
 
-**int64 精度链路（fun 的核心正确性设计）：**
+### int64 全链路精度无损
 
-1. 服务端：请求 `data` 以**原始 JSON 字节**保存，DTO 解码不经过 `map[string]any`
-   的 float64 往返——`9007199254740993` 不会变成 `...992`。
-2. 响应编码：`jsontext` token 级流式变换完成键名小写化，数字字面量**零拷贝原样透传**。
-3. TS 客户端：自实现 lossless 解析——超出 `Number.MAX_SAFE_INTEGER` 的整数字面量
-   解析为 **BigInt**，序列化时还原为数字字面量，无第三方依赖。
+JavaScript 的 `number` 类型基于 IEEE 754 双精度浮点数，安全整数上限为 `2^53 - 1`（`9007199254740991`）。`fun` 从设计上彻底避免了大整数（如雪花 ID）精度丢失：
 
-**键名大小写：** 响应对象的所有键**递归**转首字母小写（嵌套对象与数组内对象同样处理）。
-转换后撞名（`Name` 与 `name` 并存）时两个字段都保留。
+1. **服务端解码**：请求体中的 `data` 以**原始 JSON 字节**切片保存，直接解码为目标 DTO，不经过 `map[string]any` 的 `float64` 往返转换。
+2. **服务端编码**：响应序列化采用 `jsontext` token 级流式变换将键名转为首字母小写，数字字面量**零拷贝原样透传**。
+3. **TS 客户端**：内置无依赖的 lossless JSON 解析器——超出 `Number.MAX_SAFE_INTEGER` 的整数字面量自动解析为 **`BigInt`**，请求序列化时再还原为标准 JSON 数字字面量。
 
-**v1.5+ JSON v2 严格性：** 框架已迁移 `encoding/json/v2`，继承了更严格的输入校验——
-请求 JSON 中**重复键名**与**非法 UTF-8** 会直接报错（v1 时代静默容忍）。正常客户端无感知。
+### 键名大小写与 JSON v2 严格校验
+
+- **键名递归小写**：响应对象的所有键（含嵌套结构体与切片中的对象）递归转首字母小写；若转换后发生重名（如同时存在 `Name` 和 `name`），两个字段均会保留。
+- **JSON v2 严格性（v1.5+）**：框架基于 Go 1.27 `encoding/json/v2`，**重复键名**与**非法 UTF-8 字节**会被直接拒绝并返回错误。
 
 ---
 
 ## 10. 流式响应（NDJSON）
 
-方法返回 `*fun.Stream[T]` 即成流式端点，响应 `Content-Type: application/x-ndjson`，每行一个 JSON 消息：
+方法返回 `(*fun.Stream[T], error)` 即自动成为流式端点。响应头为 `Content-Type: application/x-ndjson`，每条消息占一行 JSON：
 
 ```go
 func (s *ChatSvc) Chat(dto ChatDto) (*fun.Stream[string], error) {
-    st := &fun.Stream[string]{}
-    st.OnClose(func() { release(dto.Prompt) }) // 可选：清理回调，须在 return 前同步注册
-    go func() {
-        for chunk := range llmOutput {
-            if err := st.Send(chunk); err != nil {
-                return // 连接已断开，停止生产
-            }
-        }
-        st.Close() // 必须关闭，否则客户端永远等待
-    }()
-    return st, nil
+	st := &fun.Stream[string]{}
+
+	// 可选：注册清理回调，必须在 return 前同步注册
+	st.OnClose(func() {
+		releaseResource(dto.Prompt)
+	})
+
+	go func() {
+		defer st.Close() // 必须关闭，否则客户端会一直等待
+		for chunk := range llmOutput {
+			if err := st.Send(chunk); err != nil {
+				return // 客户端已断开或流已关闭，立即退出防 goroutine 泄漏
+			}
+		}
+	}()
+
+	return st, nil
 }
 ```
 
-规则与语义：
+### 规则与可靠性语义
 
-- 消息类型 `T` 由类型实参声明，受 DTO 同一套类型约束；`Stream[any]` 是显式的任意消息流
-  （客户端生成 `data: any`）。
-- `Send` 在连接断开或流关闭后返回 error——**生产循环必须检查**，否则 goroutine 泄漏。
-- 未注入推送通道前 `Send`/`Close` 自动阻塞等待注入，业务 goroutine 与框架注入之间无竞态。
-- `OnClose` 清理回调：业务主动 `Close` 时在关闭通道后同步执行；框架检测到写入失败
-  或取消建流时异步执行，不阻塞响应结束。
-- **服务端 25s 空闲心跳**（v1.3.6+）：业务长时间不 Send 时周期写入空行，
-  防止移动 CGNAT（约 60s）/ CDN（约 120s）等中间盒静默断连；NDJSON 解析器天然忽略空行。
-- 客户端断连可能要等到下一次写入或心跳才被服务端感知——长生命周期流务必用 `OnClose` 兜底资源。
-- 合法零消息流（直接 `Close`）正常结束，不报错。
-- 建流前返回普通 error 则按非流式 Result 应答，客户端按普通错误处理。
+- **类型约束**：消息类型 `T` 受 DTO 同一套类型系统约束；若需推送动态结构，可显式声明 `*fun.Stream[any]`（TS 客户端生成 `data: any`）。
+- **防泄漏**：`Send` 在连接断开或流关闭后返回非 `nil` error，**生产循环必须检查并退出**。
+- **无竞态启动**：在框架注入底层推送通道前，业务协程调用 `Send` 或 `Close` 会自动阻塞等待，无启动时序竞态。
+- **`OnClose` 回调**：业务主动调用 `Close()` 时同步执行；框架检测到写入失败或建流取消时异步触发，不阻塞响应收尾。
+- **25 秒服务端心跳**：当业务长时间未调用 `Send` 时，服务端每 25 秒自动写入一个空行，防止移动网络 CGNAT（约 60s）或 CDN/网关（约 120s）因空闲掐断连接；NDJSON 解析器会自动忽略空行。
+- **边界情况**：建流前直接返回普通 `error` 会按非流式 `Result` 返回；建流后直接 `st.Close()` 不发送任何消息是合法的空流。
 
 ---
 
 ## 11. 自定义路由
 
-`/cell` 承载不了的场景——GET 直链、健康检查、支付回调、文件上传——用 `BindRoute`：
+对于 `/cell` 无法覆盖的场景（如 `GET` 直链下载、健康检查、第三方支付回调、Multipart 文件上传），可使用 `BindRoute`：
 
 ```go
+// 精确路由：直写响应
 f.BindRoute("GET", "/healthz", func(c *fun.RouteCtx) error {
-    c.RequestCtx.WriteString("ok")
-    return nil // 返回 nil：框架不再写响应（你已直写）
+	c.RequestCtx.WriteString("ok")
+	return nil // 返回 nil 表示已自行处理响应，框架不再覆盖输出
 })
 
+// 通配符路由 + 路由级 Guard
 f.BindRoute("GET", "/image/*", func(c *fun.RouteCtx) error {
-    key := c.Wildcard // /image/ 之后的剩余路径（不含前导 /）
-    // ...
-    return fun.Error(4004, "not found") // 或返回 error：走统一 Result 错误响应
-}, &AuthGuard{}) // 路由级 Guard：State 已合并查询/表单参数
+	key := c.Wildcard // 获取 /image/ 之后的剩余路径（不含前导 /）
+	if key == "" {
+		return fun.Error(4004, "not found") // 返回 error 则走统一 Result 错误响应
+	}
+	// ...
+	return nil
+}, &AuthGuard{})
 ```
 
-`RouteCtx`：
+### `RouteCtx` 结构
 
 ```go
 type RouteCtx struct {
-    RequestCtx *fasthttp.RequestCtx // 完整 fasthttp 能力
-    Data       map[string]string    // 查询参数 + 表单参数合并
-    Wildcard   string               // 通配符匹配的剩余路径
+	RequestCtx *fasthttp.RequestCtx // 完整 fasthttp 请求上下文
+	Data       map[string]string    // URL 查询参数 + x-www-form-urlencoded 表单参数合并
+	Wildcard   string               // 通配符 /* 匹配到的剩余路径
 }
-c.Param(name) // 便捷取参，不存在返回空串
+
+// 便捷读取参数，不存在时返回空字符串
+val := c.Param("token")
 ```
 
-规则：
+### 路由规则
 
-- method 大小写不敏感；path 必须以 `/` 开头；`/cell` 与 `/cell/*` 保留不可注册。
-- 精确路由**优先**于通配符；`/prefix/*` 匹配 `/prefix` 及任意子路径。
-- `Param` 只解析 `application/x-www-form-urlencoded` 表单；**multipart 不合并**。
-- Guard 语义与 RPC 一致：返回 error 短路，走统一错误响应。
-
-**大体积上传（v1.3.3+）：** 默认请求体上限为 fasthttp 的 4MB。multipart 大文件上传
-先用 `SetBodyLimit` 放宽，处理器内经 `RequestCtx` 直接读：
+- `method` 大小写不敏感；`path` 必须以 `/` 开头；`/cell` 与 `/cell/*` 为框架保留路径，不可注册。
+- **匹配优先级**：精确路由优先于通配符路由；`/prefix/*` 同时匹配 `/prefix` 与 `/prefix/...` 任意子路径。
+- **表单限制**：`Data` 与 `Param` 仅自动合并 `application/x-www-form-urlencoded` 表单，**不包含 `multipart/form-data`**。
+- **大文件上传**：fasthttp 默认请求体上限为 4MB，上传大文件需在 `Start` 前调用 `SetBodyLimit` 放宽限制：
 
 ```go
-f.SetBodyLimit(64 << 20) // 64MB；0 或负数恢复默认 4MB。须在 Start 前
+f.SetBodyLimit(64 << 20) // 调整为 64MB（传入 <= 0 恢复默认 4MB）
 f.BindRoute("POST", "/upload", func(c *fun.RouteCtx) error {
-    form, err := c.RequestCtx.MultipartForm()
-    // ...
-    return nil
+	form, err := c.RequestCtx.MultipartForm()
+	if err != nil {
+		return err
+	}
+	_ = form
+	return nil
 })
 ```
 
@@ -501,46 +533,52 @@ f.BindRoute("POST", "/upload", func(c *fun.RouteCtx) error {
 ## 12. CORS 跨域
 
 ```go
-f.CORS("https://app.example.com", "https://admin.example.com") // Start 前调用
+f.CORS("https://app.example.com", "https://admin.example.com") // 须在 Start 前调用
 ```
 
-- **按需放行**：请求 `Origin` 命中白名单（大小写不敏感）才回显该来源并允许携带凭据
-  （`Access-Control-Allow-Credentials: true`）；未命中不附加任何 CORS 头，浏览器自然拦截——
-  不存在 `*` 裸奔。
-- **覆盖全部端点**：`/cell`、自定义精确路由与通配路由统一生效。
-- 预检（OPTIONS + `Access-Control-Request-Method`）由框架直接 204 应答，不进入业务；
-  请求头按 `Access-Control-Request-Headers` 回显；预检结果缓存 24h。
-- 不调用 `CORS` 则不加任何跨域头——纯内网/同域部署零开销。
+- **来源白名单**：仅当请求 `Origin` 命中白名单（大小写不敏感）时，才回显该 `Origin` 并设置 `Access-Control-Allow-Credentials: true`；未命中则不附加任何 CORS 头，避免 `*` 通配带来的安全隐患。
+- **全局覆盖**：对 `/cell` 以及所有自定义精确/通配路由统一生效。
+- **预检直答**：携带 `Access-Control-Request-Method` 的 `OPTIONS` 预检请求由框架直接返回 `204`，按需回显 `Access-Control-Request-Headers`，预检缓存时间为 24 小时，不进入业务或 Guard。
+- **零开销**：不调用 `CORS` 时不会输出任何跨域响应头。
 
-开发期更常见的做法是 vite 代理（见第 18 节），生产同源部署通常不需要 CORS；
-CORS 主要为**跨域直连后端**的场景（如独立的文档站、第三方接入）。
+> [!TIP]
+> 开发环境通常使用 Vite/Webpack 代理转发（见第 18 节），生产环境同域部署也不需要开启 CORS；仅在前端与后端跨域直连（如独立文档站、第三方站点接入）时才需配置 `CORS`。
 
 ---
 
 ## 13. 服务器配置与生命周期
 
+### 配置选项
+
 ```go
 f := fun.GetFun()
 
-f.SetBodyLimit(64 << 20)                  // 请求体上限字节数（默认 fasthttp 4MB）
-f.SetTimeouts(30*time.Second, 0, 60*time.Second) // read / write / idle；write 保持 0！
-f.SetMaxConcurrency(4096)                 // 最大并发连接，0=不限制
+f.SetBodyLimit(64 << 20)                          // 请求体上限，默认 4MB
+f.SetTimeouts(30*time.Second, 0, 60*time.Second)  // read / write / idle
+f.SetMaxConcurrency(4096)                         // 最大并发连接数，0 表示不限制
 f.CORS("https://app.example.com")
 
-// 启动（阻塞）：
-f.Start(8080)             // 等价 f.StartOn(":8080")
-f.StartOn("127.0.0.1:9000")
+// 启动监听（阻塞当前 goroutine）
+f.Start(8080)             // 等价于 f.StartOn(":8080")
+// f.StartOn("127.0.0.1:9000")
 ```
 
-**超时默认与注意：** 默认 read 60s / write 0 / idle 120s。`writeTimeout` 务必保持 0——
-流式响应可能长时间推送，写超时会掐断连接（fasthttp 的 WriteTimeout 覆盖整个响应生命周期）。
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `BodyLimit` | `4MB` (`4 * 1024 * 1024`) | 传入 `<= 0` 恢复默认值 |
+| `ReadTimeout` | `60s` | 读取请求超时 |
+| `WriteTimeout` | `0`（无超时） | **请务必保持为 `0`** |
+| `IdleTimeout` | `120s` | Keep-Alive 空闲连接超时 |
+| `MaxConcurrency` | `0`（无限制） | 最大并发连接数 |
 
-**优雅停机：**
+> [!WARNING]
+> **`WriteTimeout` 必须保持为 `0`**：在 fasthttp 中，`WriteTimeout` 覆盖整个响应的生命周期。如果设置非零值，长耗时请求或流式响应会在到达阈值时被强制掐断。
+
+### 优雅停机（Graceful Shutdown）
 
 ```go
 go f.Start(8080)
 
-// 信号处理：
 quit := make(chan os.Signal, 1)
 signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 <-quit
@@ -548,15 +586,14 @@ signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 defer cancel()
 if err := f.Shutdown(ctx); err != nil {
-    log.Println("shutdown:", err)
+	log.Println("shutdown:", err)
 }
 ```
 
-`Shutdown` 停止接受新连接，**等待在途请求（含流式响应）完成**或 ctx 超时；
-服务仍在启动时等待监听就绪；ctx 提前结束返回其错误，可重试；未启动时为空操作。
-重复调用 `Start` 直接 panic。
-
-**多实例：** `fun.GetFun()` 返回进程级默认实例；测试或嵌入式场景需要隔离实例时用 `fun.New()`。
+- `Shutdown(ctx)` 会停止接收新连接，并**等待在途请求（含流式响应）完成**，直到 `ctx` 超时或全部结束。
+- 若服务仍在启动中，会等待监听就绪后再执行停机；若 `ctx` 提前取消会返回其错误且可安全重试；未启动时为空操作。
+- 对同一实例重复调用 `Start` / `StartOn` 会直接 `panic`。
+- 单元测试或单进程多服务隔离场景可使用 `fun.New()` 创建独立实例。
 
 ---
 
@@ -564,336 +601,377 @@ if err := f.Shutdown(ctx); err != nil {
 
 ```go
 fun.ConfigLogger(fun.Logger{
-    Mode:           fun.FileMode,    // TerminalMode（默认）/ FileMode
-    Level:          fun.InfoLevel,   // Panic < Error < Warn < Info < Debug < Trace（默认 Trace 全量）
-    LogFilePath:    "./log",         // FileMode 必填
-    MaxSizeFile:    64,              // 单文件最大 MB，0 不限制
-    MaxNumberFiles: 30,              // 最多保留文件数
-    ExpireLogsDays: 30,              // 保留天数
+	Mode:           fun.FileMode,  // TerminalMode（默认）或 FileMode
+	Level:          fun.InfoLevel, // Panic < Error < Warn < Info < Debug < Trace（默认 TraceLevel）
+	LogFilePath:    "./log",       // FileMode 必填，默认 "../log"
+	MaxSizeFile:    64,            // 单文件上限（MB），0 表示不限制
+	MaxNumberFiles: 30,            // 最多保留文件数，0 表示不限制
+	ExpireLogsDays: 30,            // 日志保留天数，0 表示不限制
 })
 ```
 
-- 日志级别：`PanicLevel` / `ErrorLevel` / `WarnLevel` / `InfoLevel` / `DebugLevel` / `TraceLevel`，
-  配置级别以下（含）输出——`InfoLevel` 输出 Panic/Error/Warn/Info。
-- 输出 API：`fun.DebugLogger(...)` / `InfoLogger` / `WarnLogger` / `ErrorLogger` / `TraceLogger` / `PanicLogger`，
-  变参拼接，自动带时间、级别、调用位置。
-- **两种文件模式**：
-  - `ConfigLogger`：每条日志重新打开文件——兼容外部轮转器（logrotate）与共享目录；
-  - `ConfigLoggerWithFileReuse`：复用当前文件句柄，遇切日/达大小上限/重新配置才换文件——
-    **性能更好**，但要求日志目录由当前进程独占、无外部轮转。
-- 队列满时两种模式都同步写出，**不丢日志**；多进程间没有全局轮转锁。
-- 配置读取有锁保护，运行期重新配置安全。
+### 日志级别与输出 API
+
+- **级别顺序**：`PanicLevel` < `ErrorLevel` < `WarnLevel` < `InfoLevel` < `DebugLevel` < `TraceLevel`。配置级别及更严重的日志均会输出（例如 `InfoLevel` 会输出 Panic/Error/Warn/Info）。
+- **打印函数**：`fun.TraceLogger`、`fun.DebugLogger`、`fun.InfoLogger`、`fun.WarnLogger`、`fun.ErrorLogger`、`fun.PanicLogger`（变参拼接，自动附带时间戳、级别与调用位置）。
+
+### 两种文件写入模式对比
+
+| 模式配置函数 | 写入机制 | 适用场景 |
+|---|---|---|
+| `fun.ConfigLogger(...)` | 每条日志独立打开并关闭文件 | 兼容外部轮转工具（如 `logrotate`）或多方共享日志目录 |
+| `fun.ConfigLoggerWithFileReuse(...)` | 复用当前文件句柄，仅在跨天、达到 `MaxSizeFile` 或重新配置时切换文件 | **高吞吐高性能场景**（要求当前进程独占日志目录，无外部轮转） |
+
+- 内部异步缓冲队列满时，两种模式均会降级为同步写出，**确保不丢日志**。
+- 运行期重新调用 `ConfigLogger` 线程安全（受读写锁保护）。
 
 ---
 
 ## 15. TypeScript 客户端
 
-### 生成
+### 生成客户端代码
 
 ```go
-// cmd/gen/main.go（或任意一次性入口）
+// cmd/gen/main.go
 package main
 
 import (
-    "github.com/chiyilab/fun"
-    "myapp/service"
+	"github.com/chiyilab/fun"
+	"myapp/service"
 )
 
 func main() {
-    f := fun.New()
-    f.BindServiceForGen(&service.OrderSvc{})  // 关键：ForGen
-    f.BindServiceForGen(&service.ChatSvc{})
-    fun.SetOutput("./frontend/src/api")
-    fun.GenCode(fun.GenTs{})
+	f := fun.New()
+	f.BindServiceForGen(&service.OrderSvc{}) // 关键：使用 ForGen 仅收集元信息
+	f.BindServiceForGen(&service.ChatSvc{})
+
+	fun.SetOutput("./frontend/src/api")
+	fun.GenCode(fun.GenTs{}) // 产物落在 ./frontend/src/api/ts/
 }
 ```
 
-`go run ./cmd/gen` 后产物落在 `<out>/ts/`：
+生成的目录结构：
 
-```
+```text
 ts/
-  client.ts        # Client 基类 + result<T> + 拦截器 + lossless JSON
-  fun.ts           # api.create(url) 聚合入口
-  orderSvc.ts      # 每服务一个文件，方法强类型
-  createOrderDto.ts  # 每 DTO/View 一个类型文件
-  orderStatus.ts   # 枚举
+├── client.ts          # Client 基类、result<T> 类型、拦截器、lossless JSON 编解码
+├── fun.ts             # api.create(url) 聚合入口
+├── orderSvc.ts        # 按服务拆分的强类型方法封装
+├── createOrderDto.ts  # DTO / View 类型定义
+└── orderStatus.ts     # 枚举定义
 ```
 
-**为什么用 `BindServiceForGen` 而不是 `BindService`**：ForGen 只反射登记方法元信息，
-**不触发任何依赖装配**——生成命令不需要数据库/Redis 在跑，CI 友好。
-生成是确定性的：service/method/imports 全部排序，重复生成字节一致，可入 git diff 审查。
+> [!TIP]
+> **为什么使用 `BindServiceForGen`？**
+> 它只通过反射收集服务与类型元数据，**不会触发依赖注入与数据库连接**，非常适合在 CI 或本地无库环境下运行。生成结果按名称严格排序，保证每次输出字节级确定性。实际开发更推荐直接使用 `fun gen ts`（见第 17 节），无需手写生成入口。
 
-> 实际项目推荐用 fun-cli 的 `fun gen ts`（第 17 节）——它自动 AST 扫描绑定调用，
-> 无需维护专用生成入口。
-
-### 调用
+### 基础调用
 
 ```ts
 import api from "./api/ts/fun";
 
-const c = api.create("/api"); // vite 代理前缀；直连写完整 origin
+const c = api.create("/api"); // 配合 Vite 代理使用前缀；直连则传完整 origin
 
-// 普通调用
+// 普通 RPC 调用
 const r = await c.orderSvc.create({ sku: "x", count: 2 });
 if (r.status === 0) {
-    console.log(r.data.id); // 雪花 ID 是 BigInt，精度无损
+	console.log(r.data.id); // 超 2^53 的雪花 ID 自动为 BigInt，精度无损
 }
 
 // 流式调用
 await c.chatSvc.chat({ prompt: "hi" }, (msg) => {
-    console.log(msg); // 逐条到达
+	console.log(msg);
 });
 ```
 
-服务属性名首字母小写（`orderSvc`），方法名同服务端首字母小写。
-
-### 每调用选项
+### 每调用选项（`signal` 与 `state`）
 
 ```ts
 const ctrl = new AbortController();
-const r = await c.orderSvc.list({ signal: ctrl.signal });
 
-// state：每请求字符串字典，随请求发往服务端 Ctx.State
-await c.orderSvc.create(dto, { state: { token: t, epoch: myEpoch() } });
-```
-
-框架自身**不设任何请求/连接/空闲超时**——超时由调用方（AbortSignal）或网关（nginx）决定，
-框架只负责把所有失败归一为 Result。
-
-### 流式重连与看门狗（v1.3.6+）
-
-```ts
-await c.chatSvc.watch(
-    () => ({ cursor: lastCursor() }),  // dto 传工厂函数：每次重连重新求值，刷新续传游标
-    (msg) => { lastCursor = msg.cursor; render(msg); },
-    {
-        retry: { maxAttempts: Infinity, baseDelayMs: 500, maxDelayMs: 10000 }, // 指数退避 ×0.75~1.25 抖动
-        idleTimeoutMs: 45000,  // 空闲看门狗：超时未收到任何字节（含心跳）判定流死亡走重连
-    }
+// 传入 AbortSignal 取消请求，或传入本次请求的 state 字典
+const r = await c.orderSvc.create(
+	{ sku: "x", count: 2 },
+	{
+		signal: ctrl.signal,
+		state: { token: getToken(), epoch: getEpoch() },
+	},
 );
 ```
 
-`retry` 默认关闭（与普通 request 语义一致）；开启后传输失败（status 4/5）自动重连。
+框架自身不硬编码请求超时，超时控制完全交由调用方（`AbortSignal.timeout(...)`）或网关层决定，框架只负责将所有失败归一为标准的 `Result`。
+
+### 流式重连与空闲看门狗
+
+```ts
+await c.chatSvc.watch(
+	() => ({ cursor: lastCursor() }), // dto 支持工厂函数：每次重连自动重新求值以刷新游标
+	(msg) => {
+		lastCursor = msg.cursor;
+		render(msg);
+	},
+	{
+		// 开启断线重连（默认关闭）：采用指数退避 + 0.75~1.25 随机抖动
+		retry: { maxAttempts: Infinity, baseDelayMs: 500, maxDelayMs: 10000 },
+		// 空闲看门狗：超过 45s 未收到任何字节（含服务端心跳）即判定断连并触发重连
+		idleTimeoutMs: 45000,
+	},
+);
+```
 
 ### 拦截器
 
 ```ts
-// 请求拦截器：可改 state（如注入 token/会话纪元）
+// 请求拦截器：可动态修改 state（如统一注入鉴权 token）
 c.addRequestInterceptor((svc, method, state, dto) => {
-    state.token = getToken();
+	state.token = getToken();
 });
 
-// 响应拦截器（四参上下文形态，推荐）：
+// 响应拦截器（推荐四参形态，可获取完整上下文）
 c.addResponseInterceptor((svc, method, result, context) => {
-    // context.requestState: 本请求 state 的只读快照
-    // context.response?: 原生 Response（可读头与状态码）
-    if (result.status === 2 && result.code === 4001) logout();
+	// context.requestState: 本次请求 state 的只读快照
+	// context.response?: 原生 Fetch Response 对象（可读 Header 与 HTTP 状态码）
+	if (result.status === 2 && result.code === 4001) {
+		logout();
+	}
 });
 ```
 
-旧三参签名仍兼容。**所有失败路径**（网络错误、HTTP 非 200、HTML 错误页、非法 JSON、
-取消、拦截器自身异常）统一归一为 Result 并必经响应拦截器——不存在绕过拦截器的错误通道。
+> [!NOTE]
+> **所有失败路径**（网络断开、HTTP 非 200、网关返回 HTML 错误页、非法 JSON、请求取消、拦截器异常）都会被统一归一为 `Result` 并经过响应拦截器，不存在绕过拦截器的未捕获通道。
 
-### 大整数
+### 大整数处理注意事项
 
-超 2^53 的整数字面量自动解析为 **BigInt**（如雪花 ID）。注意 BigInt 与 number 混算会抛
-TypeError，展示用 `String(id)`，比较用 `===` 前确认两侧类型。如需换成 json-bigint 库，
-替换 `client.ts` 顶部两个自包含函数即可。
+超出 `Number.MAX_SAFE_INTEGER` 的整数字面量会自动解析为 `BigInt`。请注意在 JavaScript 中 `BigInt` 与 `number` 直接混算会抛出 `TypeError`；展示时使用 `String(id)`，比较时确保两侧类型一致。如需替换为其他库，修改 `client.ts` 顶部的编解码辅助函数即可。
 
 ---
 
 ## 16. Go 客户端
 
-微服务间互调生成 Go 客户端：
+微服务之间互调可生成强类型 Go 客户端（生成的包名为 `api`，同样基于 `encoding/json/v2`，消费方需使用 **Go 1.27+** 构建）：
 
 ```go
+f := fun.New()
+f.BindServiceForGen(&service.OrderSvc{})
+f.BindServiceForGen(&service.ChatSvc{})
+
 fun.SetOutput("./api")
-fun.GenCode(fun.GenGo{}) // 产物落 ./api/go/，package api
+fun.GenCode(fun.GenGo{}) // 产物落在 ./api/go/
 ```
 
-```
+生成的目录结构：
+
+```text
 go/
-  fun.go            # Client + Result + Request/Stream 泛型函数 + CreateApi
-  order_svc.go      # 每服务一个强类型封装
-  create_order_dto.go  # DTO（json tag camelCase）
-  order_status.go   # 枚举常量
+├── fun.go               # Client、Result[T]、Request/Stream 泛型函数、CreateApi
+├── order_svc.go         # 服务客户端封装
+├── create_order_dto.go  # DTO 结构体（带 camelCase json tag）
+└── order_status.go      # 枚举常量与辅助方法
 ```
 
-调用（生成的包名为 `api`）：
+### 调用与配置
 
 ```go
 import "example.com/myapp/api/go" // package api
 
-c, err := api.CreateApi("http://order-svc:8080") // Api 聚合：各服务 + 内嵌 *Client
-if err != nil { log.Fatal(err) }
+c, err := api.CreateApi("http://order-svc:8080")
+if err != nil {
+	log.Fatal(err)
+}
 
-// 普通调用：返回 Result[T]，error-only 方法返回 Result[Void]
+// 全局配置与拦截器
+c.SetState(map[string]string{"token": t})
+c.SetHttpClient(&http.Client{Timeout: 10 * time.Second})
+c.AddRequestInterceptor(func(svc, method string, dto any) error { return nil })
+c.AddResponseInterceptor(func(svc, method string, r api.Result[any]) error { return nil })
+
+// 1. 普通调用（error-only 方法返回 Result[Void]）
 r := c.OrderSvc.Create(api.CreateOrderDto{Sku: "x", Count: 2})
 if r.Status == 0 {
-    fmt.Println(*r.Data)
+	fmt.Println(*r.Data)
 }
 
-// 流式：消费直到通道关闭
+// 2. 基础流式调用
 ch, err := c.ChatSvc.Chat(api.ChatDto{Prompt: "hi"})
-if err != nil { log.Fatal(err) } // 建流失败
+if err != nil {
+	log.Fatal(err)
+}
 for msg := range ch {
-    fmt.Println(msg)
+	fmt.Println(msg)
 }
 
-// 可取消流式（包级泛型函数）：提前退出务必 cancel
+// 3. 可取消流式调用（提前退出务必调用 cancel 释放底层连接）
 ctx, cancel := context.WithCancel(context.Background())
 defer cancel()
+
 messages, terminal, err := api.StreamWithContext[string](ctx, c.Client, "ChatSvc", "Chat", api.ChatDto{Prompt: "x"})
-if err != nil { log.Fatal(err) }
-for msg := range messages {
-    if shouldStop(msg) {
-        cancel() // 停止读取并释放响应体
-        break
-    }
+if err != nil {
+	log.Fatal(err)
 }
-if err := <-terminal; err != nil { /* 正常 EOF 为 nil；否则是取消/读错误/非法 NDJSON 行 */ }
+for msg := range messages {
+	if shouldStop(msg) {
+		cancel()
+		break
+	}
+}
+if err := <-terminal; err != nil {
+	// 正常 EOF 为 nil；否则为取消、读错误或非法 NDJSON 行
+	log.Println("stream ended with error:", err)
+}
 ```
-
-客户端配置：
-
-```go
-c.SetState(map[string]string{"token": t})   // 每请求携带，服务端 Ctx.State 可读
-c.SetHttpClient(&http.Client{Timeout: ...}) // 自定义底层 client
-c.AddRequestInterceptor(func(svc, method string, dto any) error { ... })
-c.AddResponseInterceptor(func(svc, method string, r api.Result[any]) error { ... })
-```
-
-生成的 Go 客户端与服务端同代：`encoding/json/v2` + jsontext 解码、大小写不敏感匹配、
-nil slice 序列化为 `[]`——因此消费方同样需要 **Go 1.27+** 构建。
 
 ---
 
 ## 17. fun-cli 工具链
 
-配套 CLI 独立成仓 [github.com/chiyilab/fun-cli](https://github.com/chiyilab/fun-cli)
-（纯标准库，`go install` 即用）：
+配套 CLI 工具独立维护于 [github.com/chiyilab/fun-cli](https://github.com/chiyilab/fun-cli)（纯 Go 标准库实现，零外部依赖）：
 
 ```bash
 go install github.com/chiyilab/fun-cli/cmd/fun@latest
 ```
 
-| 命令 | 作用 |
+| 命令 | 说明 |
 |---|---|
-| `fun new <名\|模块路径>` | 脚手架：go.mod（依赖 fun v1.6.1）+ hello world + README，`go mod tidy` 后 `go run .` 即跑；`-local ../fun` 生成 replace 指向本地源码 |
-| `fun gen [ts\|go]` | 客户端生成：AST 扫描 `BindService`/`BindServiceForGen` 调用，临时生成 `go test` 辅助文件采集元数据后即删——不需要数据库/Redis 在跑；`-o` 输出目录，`-from meta.json` 直接消费元数据（CI 友好） |
-| `fun run` | 热更新：`.go`/`go.mod`/`go.sum` 变更自动重编译重启；编译失败保留旧进程 |
-| `fun docs` | 在线 API 文档站：服务/方法树、DTO 参数表单、枚举下拉、State 注入、一键发送真实调测、NDJSON 流式逐行展示；源码变更自动重采元数据+重启后端+刷新页面；`-upstream` 指定后端、`-no-run` 复用已运行后端、`-addr` 改监听（默认 127.0.0.1:7788） |
+| `fun new <名称\|模块路径>` | 创建新项目模板（`go.mod` + 示例服务 + README）；支持 `-local ../fun` 本地开发联调 |
+| `fun gen [ts\|go]` | AST 扫描项目中的 `BindService`/`BindServiceForGen`，自动采集元数据并生成客户端，无需启动数据库；支持 `-o` 指定输出目录，`-from meta.json` 直接消费元数据 |
+| `fun run` | 开发热更新：监听 `.go` / `go.mod` / `go.sum` 变更并自动重编译重启；编译失败时保留旧进程继续服务 |
+| `fun docs` | 启动本地在线 API 文档站：支持服务/方法树、DTO 表单、枚举下拉、State 注入、真实请求调测与 NDJSON 流式逐行预览；源码变更自动刷新。常用参数：`-addr`（默认 `127.0.0.1:7788`）、`-upstream`、`-no-run`、`-edits`（文档备注保存路径，默认 `fun-docs-edits.json`） |
 
-- `gen`/`run`/`docs` 的产物与框架内置 `GenCode` **完全一致**（同一份模板）。
-- 采集辅助测试的 fun 导入路径按项目 go.mod 自适应——新旧 module 路径项目均可。
-- 多包项目（多个 main 入口分别绑定不同服务）：元数据自动取**并集**（v1.5.1+），
-  重复绑定的服务自然去重。
-- `fun docs` 的方法说明与字段备注可在页面编辑，保存到 `fun-docs-edits.json`（`-edits` 改路径）。
+- `fun gen` / `fun run` / `fun docs` 与框架内置 `GenCode` 共享完全一致的模板与生成逻辑。
+- 支持多 `main` 入口项目：扫描到的服务元数据会自动合并并去重。
 
 ---
 
 ## 18. 部署建议
 
-**vite 开发代理**（前端 `/api` 前缀转发到后端）：
+### 开发期：Vite 代理
+
+将前端 `/api` 前缀代理到后端，避免跨域配置：
 
 ```ts
 // vite.config.ts
-server: {
-  proxy: {
-    "/api": {
-      target: "http://127.0.0.1:8080",
-      rewrite: (p) => p.replace(/^\/api/, ""), // /api/cell → /cell
-    },
-  },
-}
+export default defineConfig({
+	server: {
+		proxy: {
+			"/api": {
+				target: "http://127.0.0.1:8080",
+				rewrite: (p) => p.replace(/^\/api/, ""), // /api/cell → /cell
+			},
+		},
+	},
+});
 ```
 
-**生产同源部署（nginx）：**
+### 生产期：Nginx 同源反代
 
 ```nginx
 location /api/ {
-    proxy_pass http://127.0.0.1:8080/;  # 尾斜杠把 /api 前缀剥掉
+    proxy_pass http://127.0.0.1:8080/;  # 尾斜杠自动剥离 /api 前缀
     proxy_http_version 1.1;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    # 流式必需：关缓冲、长读超时
+
+    # 流式响应必需配置：关闭代理缓冲并延长读超时
     proxy_buffering off;
     proxy_read_timeout 3600s;
 }
 ```
 
-要点：
+**部署要点：**
 
-- **流式端点必须 `proxy_buffering off`**，否则 NDJSON 被 nginx 攒批，失去实时性。
-- fun 服务端不设应用层超时（见第 15 节）——超时策略在 nginx/网关层统一控制。
-- `X-Forwarded-For` 透传后，`Ctx.Ip` 自动解析真实客户端 IP（跳过私网段）。
-- 跨域直连（无同源代理）场景才需要 `f.CORS(...)` 白名单。
+- **流式必须关闭缓冲**：未设置 `proxy_buffering off` 时，Nginx 会攒批缓冲响应体，导致前端无法实时收到 NDJSON 消息。
+- **超时统一收口**：`fun` 服务端不设应用层写超时，建议在 Nginx/网关层按业务场景统一控制超时策略。
+- **真实 IP 透传**：正确配置 `X-Forwarded-For` 后，服务端 `Ctx.Ip` 会自动过滤内网代理节点并提取真实客户端 IP。
 
 ---
 
-## 19. FAQ / 常见坑
+## 19. FAQ / 常见问题
 
-**Q: DTO 里用 `int` / `float64` / `map` 为什么启动就 panic？**
-类型系统刻意的。int 位宽不定、float 精度不可控、map 无 schema 无法生成强类型客户端。
-用 `int64` / string 传小数 / 具名 struct。
+<details>
+<summary><strong>Q: 为什么 DTO 里使用 int / float64 / map 启动就会 panic？</strong></summary>
 
-**Q: 报 "must be a pointer or have a corresponding field"？**
-非指针非切片字段是必传项，客户端漏传或传了 null。要么补传，要么把字段改成 `*T` 表示可空。
+这是类型系统的有意设计：`int` 位宽跨平台不定、`float` 存在二进制精度丢失、`map` 缺乏静态 schema 无法生成强类型客户端。请改用 `int64`、`string`（传输小数/金额）和具名 `struct`。
+</details>
 
-**Q: 客户端 method not found？**
-方法首字母小写不注册（Go 导出规则）；或服务没 Bind；或 serviceName/methodName 拼错。
+<details>
+<summary><strong>Q: 请求报错 "must be a pointer or have a corresponding field"？</strong></summary>
 
-**Q: 流式客户端一直挂着不结束？**
-服务端忘记 `st.Close()`。Send 循环要检查 error（断连后返回非 nil），否则 goroutine 泄漏。
+非指针且非切片的字段在 DTO 中属于**必传字段**，客户端漏传或传入了 `null`。请检查客户端传参，或将 Go 结构体中的该字段改为指针 `*T` 表示可空。
+</details>
 
-**Q: 流式在 nginx 后没有实时性 / 一段时间后莫名断开？**
-开 `proxy_buffering off`；检查中间盒空闲超时——服务端 25s 心跳通常足够，
-特殊情况客户端可开 `idleTimeoutMs` 看门狗 + `retry` 重连。
+<details>
+<summary><strong>Q: 调用时提示 method not found？</strong></summary>
 
-**Q: 生成客户端时报数据库连不上？**
-用了 `BindService` 而不是 `BindServiceForGen`。生成只应反射元信息，不装配基础设施。
-（用 fun-cli 的 `fun gen` 无此问题。）
+请依次排查：1) Go 方法名首字母是否大写（未导出方法不会注册）；2) 服务是否已调用 `BindService`；3) 请求中的 `serviceName` / `methodName` 拼写是否正确。
+</details>
 
-**Q: 前端拿到雪花 ID 精度不对？**
-当前版本生成的 TS 客户端内置 lossless 解析，大整数自动转 BigInt。确认你用的是最新生成的
-`client.ts`，且不要把 BigInt 当 number 运算。
+<details>
+<summary><strong>Q: 流式响应客户端一直挂起不结束？</strong></summary>
 
-**Q: 请求 JSON 里有重复键/非法 UTF-8 报错？**
-v1.5+ JSON v2 严格校验的预期行为，修客户端。
+服务端生产协程在结束推送后忘记调用 `st.Close()`。同时请确保循环中检查 `st.Send(...)` 的返回值，遇到 error 立即退出协程，防止 goroutine 泄漏。
+</details>
 
-**Q: 服务里能放共享状态吗？**
-不要。每请求新建服务实例。共享状态走 `Wired[T]` 单例 + 注入。
+<details>
+<summary><strong>Q: 流式响应在 Nginx 后失去实时性或中途断连？</strong></summary>
 
-**Q: Guard 里怎么把用户信息传给业务方法？**
-`ctx.RequestCtx.SetUserValue("uid", uid)` 写入；业务方法 `s.RequestCtx.UserValue("uid")` 读取。
+确认 Nginx 已配置 `proxy_buffering off` 与足够长的 `proxy_read_timeout`。服务端已内置 25s 心跳，若经过复杂中间盒网关，可在 TS 客户端开启 `idleTimeoutMs` 看门狗与 `retry` 自动重连。
+</details>
 
-**Q: 能跑在 net/http 或 gin 里吗？**
-不能，fun 深度绑定 fasthttp（这正是它快的原因之一）。混合场景用 `BindRoute` 或反向代理分流。
+<details>
+<summary><strong>Q: 生成客户端时报错连接不上数据库或 Redis？</strong></summary>
+
+生成入口误用了 `BindService`（会触发依赖注入与 `New()` 初始化）。请改用 `BindServiceForGen`，或直接使用 `fun gen` 命令。
+</details>
+
+<details>
+<summary><strong>Q: 前端收到的雪花 ID 最后几位不对？</strong></summary>
+
+请确认使用的是当前版本生成的 `client.ts`（内置 lossless 解析，超 `2^53` 自动转为 `BigInt`），且前端代码中没有用 `Number(...)` 或算术运算符将其隐式转回普通数字。
+</details>
+
+<details>
+<summary><strong>Q: 请求 JSON 包含重复键或非法 UTF-8 时报错？</strong></summary>
+
+这是 `v1.5+` 迁移到 `encoding/json/v2` 后的严格校验行为，请修复客户端序列化逻辑。
+</details>
+
+<details>
+<summary><strong>Q: 可以在服务结构体中保存共享状态吗？</strong></summary>
+
+不可以。`fun` 为每次请求创建独立的服务实例。共享状态（如配置、连接池、内存缓存）应封装为 Box，通过 `fun.Wired[T]()` 单例注入。
+</details>
+
+<details>
+<summary><strong>Q: Guard 中如何把鉴权后的用户信息传递给业务方法？</strong></summary>
+
+在 Guard 中调用 `ctx.RequestCtx.SetUserValue("uid", uid)` 写入，在业务方法中通过 `s.RequestCtx.UserValue("uid")` 读取。
+</details>
+
+<details>
+<summary><strong>Q: 可以把 fun 挂载到 net/http 或 Gin 中运行吗？</strong></summary>
+
+不支持。`fun` 深度绑定 `fasthttp` 以追求极致性能。若需与现有系统共存，可通过 `BindRoute` 承接扩展路由，或在 Nginx 层按路径前缀分流。
+</details>
 
 ---
 
 ## 20. 版本沿革
 
-| 版本 | 要点 |
+| 版本 | 核心变更 |
 |---|---|
-| v1.1.0 | BindRoute 自定义 GET/POST 路由 |
-| v1.3.0 | 通配符路由 `/prefix/*`，`RouteCtx.Wildcard` |
-| v1.3.1 | TS 客户端可靠性：所有失败统一归一为 Result 并必经响应拦截器 |
-| v1.3.2 | 每请求上下文（request/stream options + `state`）；免基础设施生成 `BindServiceForGen` |
-| v1.3.3 | `SetBodyLimit`：大体积 multipart 上传 |
-| v1.3.4 | 错误通道 API、正确性修复与服务端加固 |
-| v1.3.5 | `CORS` 来源白名单，覆盖 `/cell` 与全部自定义路由 |
-| v1.3.6 | 流式可靠性：服务端 25s 心跳；TS 客户端原生重连 + 空闲看门狗 |
-| v1.3.7 | `OnClose` 可在 return 前同步注册，消除死锁 |
-| v1.4.0/v1.4.1 | `Stream[T]` 泛型化 |
-| v1.4.2 | 修复流方法 dto 参数名重复注解的非法 TS |
-| v1.4.3 | `Ctx.Ip` 解析 XFF 从右向左跳过私网段 |
-| v1.4.4 | module 迁移 `github.com/chiyiyilab/fun` |
-| v1.5.0 | **Go 1.27 + `encoding/json/v2`**：DTO 原始字节解码、token 级键名小写化；重复键/非法 UTF-8 严格报错 |
-| v1.6.0 | RPC 派发/DTO 校验/JSON 编码/通配路由/代码生成性能优化；新增 `StreamWithContext` 与 `ConfigLoggerWithFileReuse`；修复启停、流式清理与指针切片生成 |
-| v1.6.1 | module 迁移 `github.com/chiyilab/fun`（GitHub 账号改名） |
+| **v1.6.1** | Module 路径正式迁移至 `github.com/chiyilab/fun` |
+| **v1.6.0** | RPC 派发、DTO 校验、JSON 编码、通配路由与代码生成性能优化；新增 `StreamWithContext` 与 `ConfigLoggerWithFileReuse`；修复启停、流式清理与指针切片生成问题 |
+| **v1.5.0** | 升级 **Go 1.27 + `encoding/json/v2`**：DTO 原始字节解码、token 级键名小写化；严格拒绝重复键与非法 UTF-8 |
+| **v1.4.4** | Module 迁移至 `github.com/chiyiyilab/fun` |
+| **v1.4.3** | `Ctx.Ip` 解析 `X-Forwarded-For` 从右向左跳过私网段 |
+| **v1.4.0 – v1.4.2** | `Stream[T]` 泛型化；修复流式方法 DTO 参数生成问题 |
+| **v1.3.6 – v1.3.7** | 流式可靠性增强（服务端 25s 心跳、TS 客户端原生重连与空闲看门狗）；支持 `return` 前同步注册 `OnClose` |
+| **v1.3.5** | 新增 `CORS` 来源白名单，统一覆盖 `/cell` 与自定义路由 |
+| **v1.3.3 – v1.3.4** | 新增 `SetBodyLimit` 支持大文件上传；服务端安全加固与错误通道 API |
+| **v1.3.1 – v1.3.2** | TS 客户端所有失败路径归一为 `Result` 并必经响应拦截器；支持 per-request `state` 与 `BindServiceForGen` |
+| **v1.1.0 – v1.3.0** | 新增 `BindRoute` 自定义路由与 `/prefix/*` 通配符路由 |
 
 ---
 
-## 交流群
+## 社区交流
 
-QQ 群：**605067997**
+- **QQ 交流群**：`605067997`
