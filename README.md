@@ -171,5 +171,6 @@ The comprehensive reference manual is available in Chinese at **[docs/README.zh.
 ## Ecosystem & Community
 
 - **Companion CLI**: [github.com/chiyilab/fun-cli](https://github.com/chiyilab/fun-cli) (`fun new` / `fun gen` / `fun run` / `fun docs`)
+- **Support QQ**: `1114639355`
 - **QQ Group**: `605067997`
 - **Email**: `1114639355@qq.com`
